@@ -402,5 +402,20 @@ printf '\ndef broken(:\n' >> "$T/rb/imgwatch.py"
 check "a version that doesn't compile is reported, the old one keeps running" "waitfor \"doesn't compile\" 8 && sleep 1 && kill -0 $W"
 kill $W $OWN2 2>/dev/null; W=
 
+echo "a wedged converter"
+# A converter that never returns used to block the watcher for good: the pane simply stopped
+# updating, with nothing in the log to say why (a real qlmanage held one pane for 22 h).
+mkdir -p "$T/stubhang" "$T/watch3"
+printf '#!/bin/sh\nsleep 600\n' > "$T/stubhang/qlmanage"; chmod +x "$T/stubhang/qlmanage"
+sleep 600 & OWN3=$!
+PATH="$T/stubhang:$PATH" IMGWATCH_QL_TIMEOUT=2 IMGWATCH_NO_OPEN=1 TERM_PROGRAM=iTerm.app COLUMNS=100 \
+  "$repo/bin/imgwatch" --session S3 --owner $OWN3 --html-mode link "$T/watch3" > "$T/watch.log" 2>&1 & W=$!
+check "third watcher starts" "waitfor '+ hook queue' 5"
+cp "$T/fix/chart.svg" "$T/watch3/wedge.svg"
+check "a wedged Quick Look gives up instead of blocking the pane" "waitfor 'Quick Look timed out' 20"
+cp "$T/fix/single.png" "$T/watch3/after.png"
+check "the pane keeps showing files after a wedged converter" "waitfor 'after.png' 10"
+kill $W $OWN3 2>/dev/null; W=
+
 printf '\n%d passed, %d failed, %d skipped\n' $pass $fail $skip
 [ $fail -eq 0 ]

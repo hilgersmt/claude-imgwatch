@@ -70,6 +70,10 @@ MERMAID_VERSION = "10.9.1"
 FFMPEG = next((f for f in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg")
                if os.path.exists(f)), "ffmpeg")
 MOLSTAR_VERSION = os.environ.get("IMGWATCH_MOLSTAR_VERSION", "5.10.1")
+# Every external converter gets a deadline: one that hangs otherwise blocks the whole watcher,
+# and the pane just stops updating with no error (a wedged qlmanage held a pane for 22 h).
+QL_TIMEOUT = float(os.environ.get("IMGWATCH_QL_TIMEOUT", 60))
+SIPS_TIMEOUT = float(os.environ.get("IMGWATCH_SIPS_TIMEOUT", 30))
 SKIP = {"node_modules", ".git", "__pycache__", "Library"}
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -191,7 +195,11 @@ def draw_image(src):
         if not src.lower().endswith(".png"):
             CACHE.mkdir(parents=True, exist_ok=True)
             png = str(CACHE / (hashlib.sha1(src.encode()).hexdigest()[:16] + "_k.png"))
-            subprocess.run(["sips", "-s", "format", "png", src, "--out", png], capture_output=True)
+            try:
+                subprocess.run(["sips", "-s", "format", "png", src, "--out", png],
+                               capture_output=True, timeout=SIPS_TIMEOUT)
+            except (FileNotFoundError, subprocess.TimeoutExpired):
+                warn(f"sips could not convert {os.path.basename(src)}"); return
         data = base64.b64encode(Path(png).read_bytes()).decode()
         chunks = [data[i:i + 4096] for i in range(0, len(data), 4096)] or [""]
         for i, c in enumerate(chunks):
@@ -567,7 +575,16 @@ def ql_png(p, px=1200):
         CACHE.mkdir(parents=True, exist_ok=True)
         tmp = CACHE / f"ql_{key}"
         tmp.mkdir(exist_ok=True)
-        subprocess.run(["qlmanage", "-t", "-s", str(px), "-o", str(tmp), p], capture_output=True)
+        try:
+            subprocess.run(["qlmanage", "-t", "-s", str(px), "-o", str(tmp), p],
+                           capture_output=True, timeout=QL_TIMEOUT)
+        except FileNotFoundError:
+            warn("qlmanage not found — cannot preview this file")
+            shutil.rmtree(tmp, ignore_errors=True); return None
+        except subprocess.TimeoutExpired:
+            # Quick Look can wedge on a single file; without this the watcher waits forever
+            warn(f"Quick Look timed out after {QL_TIMEOUT}s — preview skipped: {os.path.basename(p)}")
+            shutil.rmtree(tmp, ignore_errors=True); return None
         got = tmp / (os.path.basename(p) + ".png")
         if got.exists():
             if p.lower().endswith(".svg"):  # only SVGs get square padding; never crop a page's margins
@@ -586,7 +603,12 @@ def heic_jpg(p):
     if not out.exists():
         CACHE.mkdir(parents=True, exist_ok=True)
         tmp = CACHE / (key + ".part.jpg")
-        subprocess.run(["sips", "-s", "format", "jpeg", p, "--out", str(tmp)], capture_output=True)
+        try:
+            subprocess.run(["sips", "-s", "format", "jpeg", p, "--out", str(tmp)],
+                           capture_output=True, timeout=SIPS_TIMEOUT)
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            warn(f"sips could not convert {os.path.basename(p)}")
+            return None
         if tmp.exists():
             tmp.replace(out)
     return str(out) if out.exists() else None
