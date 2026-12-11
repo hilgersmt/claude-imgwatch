@@ -8,9 +8,11 @@ case "$TERM_PROGRAM" in
   *)         [ -n "$KITTY_WINDOW_ID" ] || exit 0 ;;
 esac
 [ "${CLAUDE_CODE_ENTRYPOINT:-cli}" = cli ] || exit 0      # skip claude -p / SDK runs
-# claude-usage: iTerm2 status-bar component, one per iTerm2 (it exits at once if one is running).
-# Started here so it comes back after an iTerm2 restart; opt out with CLAUDE_NO_USAGE=1.
-if [ "$TERM_PROGRAM" = iTerm.app ] && [ -z "$CLAUDE_NO_USAGE" ] && ! pgrep -qf 'claude_usage\.py iterm'; then
+# claude-usage: iTerm2 status-bar item, one per iTerm2, when chosen at install (CLAUDE_USAGE=iterm or
+# both in the config). Started here so it comes back after an iTerm2 restart; CLAUDE_NO_USAGE=1 skips.
+if [ "$TERM_PROGRAM" = iTerm.app ] && [ -z "$CLAUDE_NO_USAGE" ] \
+   && grep -qE '^CLAUDE_USAGE=(iterm|both)$' ~/.config/imgwatch/config 2>/dev/null \
+   && ! pgrep -qf 'claude_usage\.py iterm( |$)'; then
   mkdir -p ~/.claude/usage
   nohup "$(cd "$(dirname "$(readlink -f "$0")")" && pwd)/../bin/claude-usage" iterm >>~/.claude/usage/iterm.log 2>&1 &
 fi

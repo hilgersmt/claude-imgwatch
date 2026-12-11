@@ -351,7 +351,7 @@ def swiftbar_text(snap, style=None):
     if not wins:
         out.append(_sb("Numbers arrive with the next Claude Code status-line update", size=12))
         out.append(_sb("(subscription logins only; needs the claude-usage status line)", size=11, color=SB_GREY))
-    for name, label in (("five_hour", "Session 5h"), ("seven_day", "Week 7d  ")):
+    for name, label in (("five_hour", "Session 5h"), ("seven_day", "Week 7d   ")):
         w = wins.get(name)
         if not w:
             continue
@@ -398,7 +398,7 @@ def swiftbar_text(snap, style=None):
 
 def swiftbar_refresh():
     """Ask SwiftBar to re-run the plugin now (status line saw new numbers)."""
-    if "swiftbar" not in os.environ.get("CLAUDE_USAGE_WIDGETS", ""):
+    if os.environ.get("CLAUDE_USAGE") not in ("swiftbar", "both") or os.environ.get("CLAUDE_USAGE_NO_APPS"):
         return
     try:
         import subprocess
@@ -406,6 +406,85 @@ def swiftbar_refresh():
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         pass
+
+
+COMPONENT = dict(short_description="Claude usage",
+                 detailed_description="Claude plan usage: 5-hour session and 7-day week (click for details)",
+                 exemplar="✻ 5h ▓▓▓░░ 58% ↻2h10  7d ▓░░░░ 31%", identifier="io.github.hilgersmt.claude-usage")
+DEFAULT_LAYOUT_ADV = {"remove empty components": False, "auto-rainbow style": 0, "algorithm": 0,
+                      "draw separator between status bar and terminal": False}
+
+
+def registration_b64(cadence=15):
+    """The 'registration request v2' iTerm2 stores for this component in a profile's status-bar layout
+    (the same message the component sends when it registers; checked against one iTerm2 saved)."""
+    import base64
+    from iterm2 import api_pb2
+    m = api_pb2.RPCRegistrationRequest(name="usage", role=api_pb2.RPCRegistrationRequest.STATUS_BAR_COMPONENT)
+    m.arguments.add(name="knobs")
+    a = m.status_bar_component_attributes
+    a.short_description, a.detailed_description = COMPONENT["short_description"], COMPONENT["detailed_description"]
+    a.exemplar, a.update_cadence, a.unique_identifier = COMPONENT["exemplar"], cadence, COMPONENT["identifier"]
+    a.format = api_pb2.RPCRegistrationRequest.StatusBarComponentAttributes.PLAIN_TEXT
+    return base64.b64encode(m.SerializeToString()).decode()
+
+
+def _is_ours(component):
+    import base64
+    from iterm2 import api_pb2
+    b = (component.get("configuration") or {}).get("registration request v2")
+    if component.get("class") != "iTermStatusBarRPCProvidedTextComponent" or not b:
+        return False
+    m = api_pb2.RPCRegistrationRequest()
+    try:
+        m.ParseFromString(base64.b64decode(b))
+    except Exception:
+        return False
+    return m.status_bar_component_attributes.unique_identifier == COMPONENT["identifier"]
+
+
+def add_to_layout(layout, cadence=15):
+    """Return (layout with the component appended, changed?). Other components are kept as they are."""
+    layout = json.loads(json.dumps(layout)) if layout else {"components": [], "advanced configuration": DEFAULT_LAYOUT_ADV}
+    comps = layout.setdefault("components", [])
+    if any(_is_ours(c) for c in comps):
+        return layout, False
+    comps.append({"class": "iTermStatusBarRPCProvidedTextComponent",
+                  "configuration": {"knobs": {}, "registration request v2": registration_b64(cadence)}})
+    return layout, True
+
+
+def iterm_add_to_bar(cadence, profile_name=None):
+    """Turn on a profile's status bar (default profile unless named) and put the component in it."""
+    import iterm2
+    result = {}
+
+    async def main(connection):
+        if profile_name:
+            parts = [p for p in await iterm2.PartialProfile.async_query(connection) if p.name == profile_name]
+            if not parts:
+                result["error"] = f"no profile named '{profile_name}'"
+                return
+            part = parts[0]
+        else:
+            part = await iterm2.PartialProfile.async_get_default(connection)
+        full = await part.async_get_full_profile()
+        props = full.all_properties
+        layout, changed = add_to_layout(props.get("Status Bar Layout"), cadence)
+        if not props.get("Show Status Bar"):
+            await full.async_set_status_bar_enabled(True)
+            result["enabled"] = True
+        if changed:
+            await full._async_simple_set("Status Bar Layout", layout)
+        result.update(profile=props.get("Name", "?"), added=changed)
+
+    iterm2.run_until_complete(main)
+    if "error" in result:
+        print(result["error"], file=sys.stderr)
+        return 1
+    print(f"profile '{result['profile']}': status bar {'turned on' if result.get('enabled') else 'already on'}, "
+          f"Claude usage {'added' if result['added'] else 'already in it'}")
+    return 0
 
 
 def run_iterm(cadence):
@@ -421,11 +500,7 @@ def run_iterm(cadence):
     lock.write(str(os.getpid())); lock.flush()
 
     async def main(connection):
-        component = iterm2.StatusBarComponent(
-            short_description="Claude usage",
-            detailed_description="Claude plan usage: 5-hour session and 7-day week (click for details)",
-            knobs=[], exemplar="✻ 5h ▓▓▓░░ 58% ↻2h10  7d ▓░░░░ 31%",
-            update_cadence=cadence, identifier="io.github.hilgersmt.claude-usage")
+        component = iterm2.StatusBarComponent(knobs=[], update_cadence=cadence, **COMPONENT)
 
         @iterm2.StatusBarRPC
         async def usage(knobs):
@@ -450,6 +525,9 @@ def main(argv=None):
     s.add_argument("--no-color", action="store_true")
     i = sub.add_parser("iterm", help="register the iTerm2 status-bar component and keep it updated")
     i.add_argument("--cadence", type=float, default=15, help="seconds between refreshes (15)")
+    i.add_argument("--add-to-bar", action="store_true",
+                   help="turn on the default profile's status bar, add the component to it, and exit")
+    i.add_argument("--profile", metavar="NAME", help="with --add-to-bar: this profile instead of the default")
     sb = sub.add_parser("swiftbar", help="SwiftBar/xbar plugin output")
     sb.add_argument("--title", choices=["labels", "compact", "session", "icon"],
                     help="menu-bar title: '✻ 5h 9%% · 7d 18%%' (labels), '✻ 9·18' (compact), '✻ 5h 9%%' "
@@ -476,7 +554,7 @@ def main(argv=None):
             print(f"✻ ! | color=red\n---\nclaude-usage: {type(ex).__name__}: {ex}")
         return 0
     if a.cmd == "iterm":
-        return run_iterm(a.cadence)
+        return iterm_add_to_bar(a.cadence, a.profile) if a.add_to_bar else run_iterm(a.cadence)
     snap = snapshot()
     if a.json:
         print(json.dumps(snap, indent=1, default=str))

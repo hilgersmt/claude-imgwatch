@@ -392,33 +392,84 @@ iTerm2: HTML and structures fall back to screenshots. None of this has been run 
 
 ## claude-usage (plan usage widget)
 
-The 5-hour and weekly bars from `/usage`, always in view. Claude Code passes its status-line command a
-JSON blob that includes `rate_limits.five_hour` / `seven_day` (`used_percentage`, `resets_at`, epoch
-seconds) on subscription logins (absent for API keys / Bedrock / Vertex).
+The 5-hour and weekly bars from `/usage`, always in view. Pick how much of it you want when you run
+`install.sh`; all of it is optional and none of it is needed for the image pane.
 
-```
-Claude Code ──status-line JSON──► claude-usage statusline ──► prints: ✻ Opus · 5h ▓░░░░ 9% ↻1h24 · 7d ▓░░░░ 18% · ctx 12%
-                                        │
-                                        └─► ~/.claude/usage/{latest,sessions}.json, history.jsonl
-                                                     │ (read every 15 s)
-iTerm2 status bar (every tab) ◄── claude-usage iterm ◄┘   click ► popover
+| choice (`install.sh --usage=…`) | what you get |
+|---|---|
+| `statusline` | a Claude Code status line under the prompt |
+| `iterm` | the status line + a **Claude usage** item in iTerm2's status bar, in every tab |
+| `swiftbar` | the status line + a macOS menu-bar item (needs [SwiftBar](https://swiftbar.app), free) |
+| `both` | the status line + the iTerm2 item + the menu-bar item |
+| `none` | nothing (the default; removes a claude-usage status line installed earlier) |
+
+<img src="docs/img/claude-usage-statusline.png" width="620" alt="Claude Code status line: model, 5h and 7d bars with percentages, time to reset, context">
+
+**iTerm2 status bar**: the item shows both windows in every tab; click it for the details popover.
+
+<img src="docs/img/claude-usage-iterm.png" width="620" alt="iTerm2 status bar item with its popover: session and week bars with an elapsed-time tick, projection, week meter per day, recent sessions">
+
+**Menu bar (SwiftBar)**: an orange ✻ with both numbers, e.g.
+<img src="docs/img/claude-usage-swiftbar-title.png" height="20" alt="menu bar: orange star, 5h 58% in amber, 7d 31%">,
+and a dropdown with the details (*Details…* opens the same page as the iTerm2 popover):
+
+<img src="docs/img/claude-usage-swiftbar-menu.png" width="330" alt="SwiftBar dropdown: session and week bars, reset times and pace, week per day, sessions with context, Details, Refresh">
+
+Images are made from demo data by `docs/make-usage-images.py`.
+
+### Installing, changing or removing it
+
+```bash
+./install.sh                    # asks (in a terminal) the first time; later runs keep the choice
+./install.sh --usage=both       # choose or change without being asked
+./install.sh --usage=none       # take it out again
 ```
 
-- **Status line**: install.sh sets `"statusLine": {"command": "~/bin/claude-usage statusline"}` only if
-  you have none. Green / amber / red by pace: amber at ≥75 % or when the projection at reset
-  (used ÷ share of the window gone, once 10 % has gone) passes 100 %; red at ≥90 %.
-- **iTerm2 component** "Claude usage": started by the autostart hook (one per iTerm2, `CLAUDE_NO_USAGE=1`
-  to skip; or run `claude-usage iterm` yourself). Shows `✻ 5h ▓▓▓░░ 58% ↻2h10  7d ▓░░░░ 31%`, a 🟠/🔴 dot
-  ahead of pace / near the limit, `· 3h old` when no session has refreshed it for 15 min; shorter
-  variants when the bar is crowded. Click: popover with both bars (white tick = time gone),
-  projection, the week meter per day and the context % of sessions seen in the last 6 h.
-  **Manual, once per profile**: iTerm2 > Settings > Profiles > Session > *Status bar enabled*, then
-  *Configure Status Bar* and drag **Claude usage** into it (the palette lists it only while the
-  component runs; it needs the Python API enabled).
-- Numbers change only when some Claude session talks to the API; after a window's reset time it
-  shows `reset` until the next update. All sessions share the account's limits, so the newest wins.
-- `claude-usage show [--json|--html]` prints the current state. Data: `~/.claude/usage/`
-  (`CLAUDE_USAGE_DIR`), history kept 15 days.
+The choice is saved as `CLAUDE_USAGE=…` in `~/.config/imgwatch/config`. What the installer does for each part:
+
+- **Status line**: adds `"statusLine": {"command": "~/bin/claude-usage statusline"}` to
+  `~/.claude/settings.json` (backed up first), **only if you have no status line**. If you do, it is kept
+  and the installer says so; to have the numbers saved anyway, make your own status-line script pipe
+  its stdin JSON through `~/bin/claude-usage statusline` too. With `none` it removes the line only if it is
+  the claude-usage one.
+- **iTerm2 item** (`iterm`, `both`): through the iTerm2 Python API it turns on the status bar of your
+  **default profile** and appends *Claude usage* to it (your other status-bar items stay), then starts
+  `claude-usage iterm`. After that the autostart hook starts it with each Claude session if it is not
+  running (e.g. after an iTerm2 restart). Needs *Settings > General > Magic > Enable Python API*.
+  Other profiles: `claude-usage iterm --add-to-bar --profile "Name"`. Changing away from `iterm` stops
+  the item; its slot stays in the bar until you remove it (*Configure Status Bar*).
+- **SwiftBar item** (`swiftbar`, `both`): offers `brew install --cask swiftbar` if SwiftBar is missing,
+  sets SwiftBar's plugin folder to `~/Library/Application Support/SwiftBar/Plugins` if it has none yet
+  (an existing one is used as is), links `swiftbar/claude-usage.1m.sh` into it and starts SwiftBar.
+  Changing away from `swiftbar` removes the link.
+
+**By hand** (no Python API, or another profile):
+1. iTerm2 > Settings > Profiles > *your profile* > Session > tick **Status bar enabled**.
+2. **Configure Status Bar**, drag **Claude usage** into the bar at the bottom of the sheet. It is listed only
+   while `claude-usage iterm` runs (`~/bin/claude-usage iterm &`).
+3. Optional: Settings > Appearance > General > *Status bar location*.
+
+For SwiftBar by hand: install it, choose a plugin folder when it asks, and symlink
+`swiftbar/claude-usage.1m.sh` into that folder.
+
+**Keep SwiftBar after a restart**: System Settings > General > Login Items > add SwiftBar (the installer
+does not change login items).
+
+### Reading it
+
+- Colours: green / no colour = on pace; **amber** = 75 % or more, or *ahead of pace* (the projection at
+  reset, used ÷ share of the window gone, passes 100 % once 10 % of the window has gone); **red** = 90 %
+  or more; grey = no update for 15 minutes. In the menu bar each number has its own colour; the ✻ is
+  always the Claude orange.
+- `↻2h10` is the time to the 5-hour reset. After a reset the item shows `reset` / `↺` until the next update.
+- The numbers come from Claude Code's status-line JSON (`rate_limits.five_hour` / `seven_day`: used %,
+  reset time) and change only when some Claude session talks to the API. All sessions share the
+  account's limits, so the newest update wins. Subscription logins only: API-key, Bedrock and Vertex
+  sessions have no plan limits and the status line says so.
+- Menu-bar title style: `CLAUDE_USAGE_SWIFTBAR_TITLE` in the config, `labels` (`✻ 5h 58% · 7d 31%`,
+  default), `compact` (`✻ 58·31`), `session` (`✻ 5h 58%`) or `icon` (`✻`, tinted on a warning).
+- `claude-usage show [--json|--html]` prints the current state. Data lives in `~/.claude/usage/`
+  (`CLAUDE_USAGE_DIR`); history is kept 15 days.
 
 ## Automated tests
 `tests/run.sh` (about a minute; `-k` keeps the temp dir with logs) runs everything that doesn't

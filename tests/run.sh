@@ -19,6 +19,8 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/imgwatch-test.XXXXXX"); T=$(cd "$T" && pwd -P)  #
 E=$'\e'
 export HOME=$T/home
 export IMGWATCH_DOCTOR_OFFLINE=1   # the doctor must not ask the real iTerm2 which profiles it loaded
+export CLAUDE_USAGE_NO_APPS=1      # install.sh: no brew, open, defaults, iTerm2 API or daemons
+export CLAUDE_USAGE_SWIFTBAR_DIR=$T/swiftbar
 mkdir -p "$HOME/.claude" "$HOME/bin" "$T/watch" "$T/fix"
 echo '{}' > "$HOME/.claude/settings.json"
 [ -d "$realvendor" ] && { mkdir -p "$HOME/.claude/imgwatch"; cp -R "$realvendor" "$HOME/.claude/imgwatch/"; }
@@ -204,11 +206,12 @@ rm -f "$q"
 
 # ------------------------------------------------------------------ install
 echo "install"
-"$repo/install.sh" > "$T/install1.log" 2>&1
+"$repo/install.sh" --usage=swiftbar > "$T/install1.log" 2>&1
 check "install.sh exits 0" "[ $? -eq 0 ]"
 check "links point into the repo" "[ \"\$(readlink -f '$HOME/bin/imgwatch')\" = '$repo/bin/imgwatch' ] && [ \"\$(readlink -f '$HOME/.claude/hooks/imgwatch-enqueue.sh')\" = '$repo/hooks/imgwatch-enqueue.sh' ]"
 check "settings.json has all three hooks" "grep -q imgwatch-enqueue.sh '$HOME/.claude/settings.json' && grep -q imgpane-autostart.sh '$HOME/.claude/settings.json' && grep -q imgwatch-annotations.sh '$HOME/.claude/settings.json'"
 check "install sets the claude-usage status line" "grep -q 'claude-usage statusline' '$HOME/.claude/settings.json' && [ -L '$HOME/bin/claude-usage' ]"
+check "--usage=swiftbar: plugin linked, choice kept in the config" "[ -L '$T/swiftbar/claude-usage.1m.sh' ] && grep -qx 'CLAUDE_USAGE=swiftbar' '$HOME/.config/imgwatch/config'"
 check "browser profile created" "grep -q '\"Custom Command\": \"Browser\"' '$HOME/Library/Application Support/iTerm2/DynamicProfiles/imgwatch.json'"
 "$repo/install.sh" > "$T/install2.log" 2>&1
 check "install.sh is idempotent" "! grep -qE '^  (link|add|new|bak) ' '$T/install2.log'"
@@ -225,6 +228,14 @@ check "install.sh widens the old Read|Write matcher" "grep -q 'now runs for all 
 "$repo/bin/imgwatch" --doctor > "$T/doctor.log" 2>&1
 check "doctor: clean on a fresh install" "[ $? -eq 0 ] && ! grep -q FAIL '$T/doctor.log'"
 check "doctor: pgrep pattern matches the watcher" "grep -q 'pgrep pattern matches' '$T/doctor.log'"
+"$repo/install.sh" --usage=none > "$T/install4.log" 2>&1
+check "--usage=none: status line and plugin removed, choice saved" "! grep -q statusLine '$HOME/.claude/settings.json' && [ ! -e '$T/swiftbar/claude-usage.1m.sh' ] && grep -qx 'CLAUDE_USAGE=none' '$HOME/.config/imgwatch/config'"
+echo '{"statusLine": {"type": "command", "command": "my-own-line"}}' > "$T/s.json"; cp "$HOME/.claude/settings.json" "$T/s.bak"
+"$py" -c "import json,sys; d=json.load(open(sys.argv[1])); d['statusLine']={'type':'command','command':'my-own-line'}; json.dump(d,open(sys.argv[1],'w'))" "$HOME/.claude/settings.json"
+"$repo/install.sh" --usage=statusline > "$T/install5.log" 2>&1
+check "an existing status line of your own is kept" "grep -q my-own-line '$HOME/.claude/settings.json' && grep -q 'keep statusLine' '$T/install5.log'"
+"$repo/install.sh" --usage=bogus > /dev/null 2>&1
+check "--usage rejects an unknown choice" "[ $? -eq 2 ]"
 IMGWATCH_DOCTOR_LIVE=Default "$HOME/bin/imgwatch" --doctor > "$T/doctor_noplugin.log" 2>&1
 check "doctor: Browser profile defined but not loaded -> plugin FAIL" "[ $? -ne 0 ] && grep -q 'Browser Plugin' '$T/doctor_noplugin.log'"
 IMGWATCH_DOCTOR_LIVE=Default,imgbrowser "$HOME/bin/imgwatch" --doctor > "$T/doctor_live.log" 2>&1
@@ -441,6 +452,14 @@ pl 95 -60 30 86400 | "$cu" statusline >/dev/null
 check "widget: a window past its reset shows 'reset', not the old %" "'$cu' show | grep -q '5h reset'"
 check "history: one line per change (10/20, 60/30, 95/30)" "[ \$(wc -l < '$CLAUDE_USAGE_DIR/history.jsonl') -eq 3 ]"
 "$cu" show --html > "$T/pop.html"
+"$py" - "$repo/bin" > "$T/layout.txt" 2>&1 <<'PY'
+import sys; sys.path.insert(0, sys.argv[1]); import claude_usage as c
+other = {"class": "iTermStatusBarWorkingDirectoryComponent", "configuration": {"knobs": {"path": "path"}}}
+lay, added = c.add_to_layout({"components": [other], "advanced configuration": {"algorithm": 0}})
+lay2, again = c.add_to_layout(lay)
+print(added, again, len(lay2["components"]), lay2["components"][0] == other, c._is_ours(lay2["components"][1]))
+PY
+check "iTerm2 layout: item appended once, other items kept" "grep -qx 'True False 2 True True' '$T/layout.txt'"
 check "popover page: bars, week chart, sessions" "grep -q 'Week (7 d)' '$T/pop.html' && grep -q 'Week meter, per day' '$T/pop.html' && grep -q proj '$T/pop.html'"
 unset CLAUDE_USAGE_DIR
 

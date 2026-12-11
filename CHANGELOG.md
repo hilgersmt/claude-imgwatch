@@ -5,15 +5,17 @@ commit, e.g. `v0.0.5 (1a2b3c4)`, or `v0.0.5+3 (abc1234)` for work three commits 
 Update with `git pull` in the repo; new Claude sessions pick it up.
 
 ## Unreleased
-- **claude-usage**: plan usage always in view. `claude-usage statusline` is a Claude Code status line
-  (model · 5h bar, % and time to reset · 7d bar · context %, coloured by pace) that also saves the
-  numbers to `~/.claude/usage/`; `claude-usage iterm` is an iTerm2 status-bar component ("Claude usage")
-  showing them in every tab, 🟠/🔴 when ahead of pace or near the limit, with a popover on click
-  (bars with an elapsed-time tick, projection at reset, week meter per day, recent sessions'
-  context). The autostart hook starts the component (`CLAUDE_NO_USAGE=1` to skip); install.sh links
-  `~/bin/claude-usage` and sets the status line only if none is set. Numbers come from Claude Code's
-  status-line JSON (`rate_limits`, subscription logins only) and refresh whenever a session talks to
-  the API; older data is shown as stale.
+- **claude-usage**: plan usage (5-hour session, 7-day week) always in view; choose at install with
+  `install.sh --usage=statusline|iterm|swiftbar|both|none` (asked in a terminal the first time, kept in
+  the config as `CLAUDE_USAGE`). Parts: a Claude Code **status line** (model · 5h bar, % and time to reset ·
+  7d bar · context %, coloured by pace) that also saves the numbers to `~/.claude/usage/`; an **iTerm2
+  status-bar item** "Claude usage" with a details popover (bars with an elapsed-time tick, projection at
+  reset, week meter per day, recent sessions' context), which install.sh adds to the default profile's
+  status bar through the Python API and the autostart hook keeps running; a **SwiftBar menu-bar item**
+  (orange ✻ + `5h 58% · 7d 31%`, each number amber/red on its own, dropdown with the details), which
+  install.sh links into SwiftBar's plugin folder after offering to install SwiftBar. Numbers come from
+  the status-line JSON (`rate_limits`, subscription logins only). README section with images
+  (`docs/make-usage-images.py` renders them from demo data).
 
 ## v0.0.9 — 2026-11-15
 - **Atom picking**: every structure in the browser pane has a "✎ Pick atoms" button (served from the local

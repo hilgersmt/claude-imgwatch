@@ -2,10 +2,26 @@
 # Install or update claude-imgwatch: symlink scripts into ~/bin and ~/.claude/hooks, write
 # ~/.config/imgwatch/config if missing, and merge the three hooks (and the claude-usage status line,
 # unless one is already set) into ~/.claude/settings.json.
-# Re-running is safe. Existing non-symlink files are backed up first. -n = dry run.
+# Re-running is safe. Existing non-symlink files are backed up first.
+#   ./install.sh [-n] [--usage=none|statusline|iterm|swiftbar|both]
+#   -n        dry run
+#   --usage   claude-usage, the plan-usage display (README "claude-usage"): status line only, plus the
+#             iTerm2 status-bar item, the SwiftBar menu-bar item, both, or none. Asked interactively
+#             when not given and not yet chosen; the choice is kept in ~/.config/imgwatch/config.
 set -euo pipefail
 repo=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
-dry=; [ "${1:-}" = -n ] && dry=echo
+dry= usage=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -n) dry=echo ;;
+    --usage=*) usage=${1#--usage=} ;;
+    --usage) usage=${2:-}; shift ;;
+    *) echo "usage: $0 [-n] [--usage=none|statusline|iterm|swiftbar|both]" >&2; exit 2 ;;
+  esac
+  shift
+done
+case "$usage" in ""|none|statusline|iterm|swiftbar|both) ;; *) echo "--usage: none, statusline, iterm, swiftbar or both" >&2; exit 2 ;; esac
+apps=1; [ -n "${CLAUDE_USAGE_NO_APPS:-}" ] && apps=   # tests: no brew/open/defaults/iTerm2 API/daemons
 stamp=$(date +%Y-%m-%d_%H%M)
 bak=~/bin/backups/imgwatch_pre-repo_$stamp
 
@@ -38,6 +54,31 @@ if [ -f "$cfg" ]; then . "$cfg"; fi
 py=${IMGWATCH_PYTHON:-python3}
 for m in iterm2 selenium; do "$py" -c "import $m" 2>/dev/null && echo "  $py has $m" || echo "  ($py lacks $m)"; done
 
+say "claude-usage (plan usage: 5-hour session, 7-day week)"
+# choice: --usage, else what the config already says, else ask (terminal only), else none
+if [ -z "$usage" ] && [ -n "${CLAUDE_USAGE:-}" ]; then usage=$CLAUDE_USAGE; echo "  ok   CLAUDE_USAGE=$usage (kept; change with --usage=...)"; fi
+if [ -z "$usage" ] && [ -t 0 ] && [ -z "$dry" ]; then
+  cat <<'TXT'
+  Show your Claude plan usage? All options include a Claude Code status line
+  (✻ Opus · 5h ▓▓░░░ 41% ↻2h10 · 7d ▓░░░░ 18% · ctx 12%), which is where the numbers come from.
+    1) statusline  status line only
+    2) iterm       + an iTerm2 status-bar item in every tab (turns the default profile's status bar on)
+    3) swiftbar    + a macOS menu-bar item via SwiftBar (offers to install SwiftBar)
+    4) both        iTerm2 and SwiftBar
+    5) none        nothing (removes a claude-usage status line if there is one)
+TXT
+  read -r -p "  choice [1-5, Enter = 5]: " n
+  case "$n" in 1) usage=statusline;; 2) usage=iterm;; 3) usage=swiftbar;; 4) usage=both;; *) usage=none;; esac
+fi
+if [ -z "$usage" ]; then usage=none; echo "  (not set up: re-run with --usage=statusline|iterm|swiftbar|both)"; fi
+if [ "${CLAUDE_USAGE:-}" != "$usage" ]; then
+  echo "  set  CLAUDE_USAGE=$usage in $cfg"
+  if [ -z "$dry" ] && [ -f "$cfg" ]; then
+    if grep -q '^CLAUDE_USAGE=' "$cfg"; then sed -i '' "s/^CLAUDE_USAGE=.*/CLAUDE_USAGE=$usage/" "$cfg"
+    else printf '# claude-usage display: none, statusline, iterm, swiftbar or both (install.sh --usage=...)\nCLAUDE_USAGE=%s\n' "$usage" >> "$cfg"; fi
+  fi
+fi
+
 say "files"
 link bin/imgwatch      ~/bin/imgwatch
 link bin/imgpane       ~/bin/imgpane
@@ -51,7 +92,7 @@ say "settings.json hooks"
 s=~/.claude/settings.json
 if [ -n "$dry" ]; then echo "  (dry run: would merge hooks into $s)"; else
   [ -f "$s" ] && { mkdir -p ~/.claude/backups; cp "$s" ~/.claude/backups/settings.json.$stamp; }
-  "$py" - "$s" <<'PY'
+  CLAUDE_USAGE=$usage "$py" - "$s" <<'PY'
 import json, os, sys
 p = sys.argv[1]
 d = json.load(open(p)) if os.path.exists(p) else {}
@@ -78,10 +119,14 @@ for ev, (matcher, cmd, to) in want.items():
     g = {"hooks": [{"type": "command", "command": cmd, "timeout": to}]}
     if matcher: g = {"matcher": matcher, **g}
     groups.append(g); print(f"  add  {ev}: {cmd}")
-# claude-usage status line: only if there is none, never replace someone's own status line
+# claude-usage status line: only if there is none, never replace someone's own status line;
+# --usage=none removes it again (only if it is ours)
 sl = "~/bin/claude-usage statusline"
 cur = (d.get("statusLine") or {}).get("command", "")
-if not cur:
+if os.environ.get("CLAUDE_USAGE") == "none":
+    if "claude-usage" in cur:
+        d.pop("statusLine"); print(f"  del  statusLine: {cur}")
+elif not cur:
     d["statusLine"] = {"type": "command", "command": sl, "padding": 0}; print(f"  add  statusLine: {sl}")
 elif "claude-usage" in cur:
     print(f"  ok   statusLine: {cur}")
@@ -90,6 +135,57 @@ else:
 json.dump(d, open(p, "w"), indent=2); open(p, "a").write("\n")
 PY
 fi
+
+say "claude-usage: iTerm2 status-bar item"
+iterm_running() { pgrep -qf 'claude_usage\.py iterm( |$)'; }
+case "$usage" in
+  iterm|both)
+    if [ -z "$apps" ]; then echo "  (skipped: CLAUDE_USAGE_NO_APPS)"
+    elif [ -n "$dry" ]; then echo "  (dry run: would turn on the default profile's status bar, add Claude usage, start the item)"
+    elif ! pgrep -xq iTerm2; then echo "  !! iTerm2 is not running: start it and re-run, or do it by hand (README, claude-usage)"
+    elif out=$("$repo/bin/claude-usage" iterm --add-to-bar 2>&1); then
+      echo "  ok   $out"
+      if iterm_running; then echo "  ok   item running"
+      else mkdir -p ~/.claude/usage; nohup "$repo/bin/claude-usage" iterm >>~/.claude/usage/iterm.log 2>&1 & echo "  run  claude-usage iterm (also started by the autostart hook)"; fi
+    else
+      echo "  !! could not reach the iTerm2 Python API. Enable it (Settings > General > Magic > Enable Python API),"
+      echo "     re-run, or by hand: Settings > Profiles > Session > Status bar enabled > Configure Status Bar,"
+      echo "     drag \"Claude usage\" into the bar (listed while \`claude-usage iterm\` runs)."
+    fi ;;
+  *)
+    if [ -n "$apps" ] && [ -z "$dry" ] && iterm_running; then pkill -f 'claude_usage\.py iterm( |$)' && echo "  stop claude-usage iterm (its slot in the status bar stays empty; remove it in Configure Status Bar)"
+    else echo "  (not chosen)"; fi ;;
+esac
+
+say "claude-usage: SwiftBar menu-bar item"
+sbdir=${CLAUDE_USAGE_SWIFTBAR_DIR:-}
+if [ -z "$sbdir" ] && [ -n "$apps" ]; then sbdir=$(defaults read com.ameba.SwiftBar PluginDirectory 2>/dev/null || true); fi
+sbplug=claude-usage.1m.sh
+case "$usage" in
+  swiftbar|both)
+    if [ -n "$apps" ] && [ ! -d /Applications/SwiftBar.app ]; then
+      if [ -z "$dry" ] && [ -t 0 ] && command -v brew >/dev/null; then
+        read -r -p "  SwiftBar is not installed. Install it with Homebrew (brew install --cask swiftbar)? [Y/n] " yn
+        case "$yn" in [nN]*) ;; *) brew install --cask swiftbar ;; esac
+      fi
+      [ -d /Applications/SwiftBar.app ] || echo "  !! SwiftBar not installed: brew install --cask swiftbar (or https://swiftbar.app), then re-run"
+    fi
+    if [ -z "$sbdir" ]; then   # SwiftBar asks for a plugin folder on first launch; pick one for it
+      sbdir="$HOME/Library/Application Support/SwiftBar/Plugins"
+      echo "  set  SwiftBar plugin folder: $sbdir"
+      [ -z "$dry" ] && [ -n "$apps" ] && defaults write com.ameba.SwiftBar PluginDirectory "$sbdir"
+    fi
+    link swiftbar/$sbplug "$sbdir/$sbplug"
+    if [ -n "$apps" ] && [ -z "$dry" ] && [ -d /Applications/SwiftBar.app ]; then
+      # a plain `open -a` the first time: launched in the background (open -g) it loaded no plugins
+      if pgrep -xq SwiftBar; then open -g "swiftbar://refreshplugin?name=claude-usage"; echo "  ok   SwiftBar running, plugin refreshed"
+      else open -a SwiftBar; echo "  run  SwiftBar (add it to Login Items to keep it after a restart: System Settings > General > Login Items)"; fi
+    fi ;;
+  *)
+    if [ -n "$sbdir" ] && [ -L "$sbdir/$sbplug" ] && [[ "$(readlink "$sbdir/$sbplug")" == "$repo/"* ]]; then
+      $dry rm "$sbdir/$sbplug"; echo "  del  $sbdir/$sbplug"
+    else echo "  (not chosen)"; fi ;;
+esac
 
 say "iTerm2 browser profile"
 prof=${IMGWATCH_BROWSER_PROFILE-imgbrowser}
@@ -116,6 +212,4 @@ fi
 
 say "check"
 if [ -n "$dry" ]; then echo "  (dry run: would run imgwatch --doctor)"; else ~/bin/imgwatch --doctor || true; fi
-echo "Manual, once: iTerm2 > Settings > General > Magic > Enable Python API (browser lane, usage widget)."
-echo "Usage widget, once per profile: Settings > Profiles > Session > Status bar enabled > Configure Status Bar,"
-echo "  drag \"Claude usage\" into the bar (it is listed while claude-usage iterm runs)."
+echo "Manual, once: iTerm2 > Settings > General > Magic > Enable Python API (browser lane, claude-usage item)."

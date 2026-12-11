@@ -19,3 +19,7 @@ IMGPANE_WIDTH=33
 #IMGWATCH_DOCS_ON_READ=1
 # Marks (annotate page) older than this many minutes reach Claude as one summary line, not in full.
 #IMGWATCH_MARK_MAX_MIN=30
+# claude-usage display (install.sh --usage=...): none, statusline, iterm, swiftbar or both
+#CLAUDE_USAGE=none
+# SwiftBar menu-bar title: labels (✻ 5h 58% · 7d 31%), compact (✻ 58·31), session (✻ 5h 58%) or icon (✻)
+#CLAUDE_USAGE_SWIFTBAR_TITLE=labels
