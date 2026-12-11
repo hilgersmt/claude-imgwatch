@@ -8,6 +8,12 @@ case "$TERM_PROGRAM" in
   *)         [ -n "$KITTY_WINDOW_ID" ] || exit 0 ;;
 esac
 [ "${CLAUDE_CODE_ENTRYPOINT:-cli}" = cli ] || exit 0      # skip claude -p / SDK runs
+# claude-usage: iTerm2 status-bar component, one per iTerm2 (it exits at once if one is running).
+# Started here so it comes back after an iTerm2 restart; opt out with CLAUDE_NO_USAGE=1.
+if [ "$TERM_PROGRAM" = iTerm.app ] && [ -z "$CLAUDE_NO_USAGE" ] && ! pgrep -qf 'claude_usage\.py iterm'; then
+  mkdir -p ~/.claude/usage
+  nohup "$(cd "$(dirname "$(readlink -f "$0")")" && pwd)/../bin/claude-usage" iterm >>~/.claude/usage/iterm.log 2>&1 &
+fi
 [ -n "$CLAUDE_NO_IMGPANE" ] && exit 0
 # inside screen/tmux (e.g. a detached `claude --remote-control` session) there is no pane to split:
 # ITERM_SESSION_ID is inherited from wherever it was started, so a split would land in that tab

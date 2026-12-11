@@ -1,6 +1,7 @@
 #!/bin/bash
 # Install or update claude-imgwatch: symlink scripts into ~/bin and ~/.claude/hooks, write
-# ~/.config/imgwatch/config if missing, and merge the three hooks into ~/.claude/settings.json.
+# ~/.config/imgwatch/config if missing, and merge the three hooks (and the claude-usage status line,
+# unless one is already set) into ~/.claude/settings.json.
 # Re-running is safe. Existing non-symlink files are backed up first. -n = dry run.
 set -euo pipefail
 repo=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
@@ -41,6 +42,7 @@ say "files"
 link bin/imgwatch      ~/bin/imgwatch
 link bin/imgpane       ~/bin/imgpane
 link bin/imgwatch-plugin ~/bin/imgwatch-plugin
+link bin/claude-usage   ~/bin/claude-usage
 link hooks/imgpane-autostart.sh ~/.claude/hooks/imgpane-autostart.sh
 link hooks/imgwatch-enqueue.sh  ~/.claude/hooks/imgwatch-enqueue.sh
 link hooks/imgwatch-annotations.sh ~/.claude/hooks/imgwatch-annotations.sh
@@ -76,6 +78,15 @@ for ev, (matcher, cmd, to) in want.items():
     g = {"hooks": [{"type": "command", "command": cmd, "timeout": to}]}
     if matcher: g = {"matcher": matcher, **g}
     groups.append(g); print(f"  add  {ev}: {cmd}")
+# claude-usage status line: only if there is none, never replace someone's own status line
+sl = "~/bin/claude-usage statusline"
+cur = (d.get("statusLine") or {}).get("command", "")
+if not cur:
+    d["statusLine"] = {"type": "command", "command": sl, "padding": 0}; print(f"  add  statusLine: {sl}")
+elif "claude-usage" in cur:
+    print(f"  ok   statusLine: {cur}")
+else:
+    print(f"  keep statusLine: {cur} (yours; for plan usage there, pipe its JSON to: claude-usage statusline)")
 json.dump(d, open(p, "w"), indent=2); open(p, "a").write("\n")
 PY
 fi
@@ -105,4 +116,6 @@ fi
 
 say "check"
 if [ -n "$dry" ]; then echo "  (dry run: would run imgwatch --doctor)"; else ~/bin/imgwatch --doctor || true; fi
-echo "Manual, once: iTerm2 > Settings > General > Magic > Enable Python API (browser lane)."
+echo "Manual, once: iTerm2 > Settings > General > Magic > Enable Python API (browser lane, usage widget)."
+echo "Usage widget, once per profile: Settings > Profiles > Session > Status bar enabled > Configure Status Bar,"
+echo "  drag \"Claude usage\" into the bar (it is listed while claude-usage iterm runs)."

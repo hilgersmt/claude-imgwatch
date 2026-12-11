@@ -390,6 +390,36 @@ which needs `allow_remote_control` in kitty.conf; Ghostty has no split CLI, so s
 `imgwatch --owner … --session …` in a split yourself). There are no browser panes outside
 iTerm2: HTML and structures fall back to screenshots. None of this has been run yet.
 
+## claude-usage (plan usage widget)
+
+The 5-hour and weekly bars from `/usage`, always in view. Claude Code passes its status-line command a
+JSON blob that includes `rate_limits.five_hour` / `seven_day` (`used_percentage`, `resets_at`, epoch
+seconds) on subscription logins (absent for API keys / Bedrock / Vertex).
+
+```
+Claude Code ──status-line JSON──► claude-usage statusline ──► prints: ✻ Opus · 5h ▓░░░░ 9% ↻1h24 · 7d ▓░░░░ 18% · ctx 12%
+                                        │
+                                        └─► ~/.claude/usage/{latest,sessions}.json, history.jsonl
+                                                     │ (read every 15 s)
+iTerm2 status bar (every tab) ◄── claude-usage iterm ◄┘   click ► popover
+```
+
+- **Status line**: install.sh sets `"statusLine": {"command": "~/bin/claude-usage statusline"}` only if
+  you have none. Green / amber / red by pace: amber at ≥75 % or when the projection at reset
+  (used ÷ share of the window gone, once 10 % has gone) passes 100 %; red at ≥90 %.
+- **iTerm2 component** "Claude usage": started by the autostart hook (one per iTerm2, `CLAUDE_NO_USAGE=1`
+  to skip; or run `claude-usage iterm` yourself). Shows `✻ 5h ▓▓▓░░ 58% ↻2h10  7d ▓░░░░ 31%`, a 🟠/🔴 dot
+  ahead of pace / near the limit, `· 3h old` when no session has refreshed it for 15 min; shorter
+  variants when the bar is crowded. Click: popover with both bars (white tick = time gone),
+  projection, the week meter per day and the context % of sessions seen in the last 6 h.
+  **Manual, once per profile**: iTerm2 > Settings > Profiles > Session > *Status bar enabled*, then
+  *Configure Status Bar* and drag **Claude usage** into it (the palette lists it only while the
+  component runs; it needs the Python API enabled).
+- Numbers change only when some Claude session talks to the API; after a window's reset time it
+  shows `reset` until the next update. All sessions share the account's limits, so the newest wins.
+- `claude-usage show [--json|--html]` prints the current state. Data: `~/.claude/usage/`
+  (`CLAUDE_USAGE_DIR`), history kept 15 days.
+
 ## Automated tests
 `tests/run.sh` (about a minute; `-k` keeps the temp dir with logs) runs everything that doesn't
 need a real pane, against a throwaway `HOME`, so your install, queue, cache and settings are never

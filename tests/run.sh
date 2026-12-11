@@ -208,6 +208,7 @@ echo "install"
 check "install.sh exits 0" "[ $? -eq 0 ]"
 check "links point into the repo" "[ \"\$(readlink -f '$HOME/bin/imgwatch')\" = '$repo/bin/imgwatch' ] && [ \"\$(readlink -f '$HOME/.claude/hooks/imgwatch-enqueue.sh')\" = '$repo/hooks/imgwatch-enqueue.sh' ]"
 check "settings.json has all three hooks" "grep -q imgwatch-enqueue.sh '$HOME/.claude/settings.json' && grep -q imgpane-autostart.sh '$HOME/.claude/settings.json' && grep -q imgwatch-annotations.sh '$HOME/.claude/settings.json'"
+check "install sets the claude-usage status line" "grep -q 'claude-usage statusline' '$HOME/.claude/settings.json' && [ -L '$HOME/bin/claude-usage' ]"
 check "browser profile created" "grep -q '\"Custom Command\": \"Browser\"' '$HOME/Library/Application Support/iTerm2/DynamicProfiles/imgwatch.json'"
 "$repo/install.sh" > "$T/install2.log" 2>&1
 check "install.sh is idempotent" "! grep -qE '^  (link|add|new|bak) ' '$T/install2.log'"
@@ -416,6 +417,32 @@ check "a wedged Quick Look gives up instead of blocking the pane" "waitfor 'Quic
 cp "$T/fix/single.png" "$T/watch3/after.png"
 check "the pane keeps showing files after a wedged converter" "waitfor 'after.png' 10"
 kill $W $OWN3 2>/dev/null; W=
+
+echo "claude-usage"
+export CLAUDE_USAGE_DIR=$T/usage; now=$(date +%s); cu=$repo/bin/claude-usage
+pl() {  # pl <5h pct> <5h reset in s> <7d pct> <7d reset in s> [session]
+  printf '{"session_id":"%s","model":{"display_name":"Opus"},"cwd":"/w/proj","context_window":{"used_percentage":41},"rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":%s,"resets_at":%s}}}' \
+    "${5:-s1}" "$1" $((now + $2)) "$3" $((now + $4))
+}
+out=$(pl 10 14400 20 518400 | "$cu" statusline --no-color)
+check "statusline: both windows, reset countdown and context" "[[ '$out' == *'5h ░░░░░ 10% ↻3h59'* && '$out' == *'7d ▓░░░░ 20%'* && '$out' == *'ctx 41%'* ]]"
+check "statusline: numbers saved for the widget" "grep -q '\"pct\": 10' '$CLAUDE_USAGE_DIR/latest.json' && grep -q s1 '$CLAUDE_USAGE_DIR/sessions.json'"
+out=$(echo '{"session_id":"s2","context_window":{"used_percentage":5}}' | "$cu" statusline --no-color)
+check "statusline: a session without plan limits says so, keeps the stored numbers" "[[ '$out' == *'no plan limits'* ]] && grep -q '\"pct\": 10' '$CLAUDE_USAGE_DIR/latest.json'"
+out=$(echo 'not json' | "$cu" statusline --no-color)
+check "statusline: bad input prints a line, not a traceback" "[[ '$out' == '✻'* ]]"
+pl 60 7200 30 86400 | "$cu" statusline >/dev/null    # 5h: 60% with 60% of the window gone -> on pace
+check "widget: on pace = no dot" "[[ \"\$('$cu' show)\" == '✻ 5h'* ]]"
+pl 60 14400 30 86400 | "$cu" statusline >/dev/null   # 60% after 20% of the window -> heading for 300%
+check "widget: ahead of pace = orange dot" "[[ \"\$('$cu' show)\" == '✻ 🟠'* ]]"
+pl 95 3600 30 86400 | "$cu" statusline >/dev/null
+check "widget: near the limit = red dot" "[[ \"\$('$cu' show)\" == '✻ 🔴'* ]]"
+pl 95 -60 30 86400 | "$cu" statusline >/dev/null
+check "widget: a window past its reset shows 'reset', not the old %" "'$cu' show | grep -q '5h reset'"
+check "history: one line per change (10/20, 60/30, 95/30)" "[ \$(wc -l < '$CLAUDE_USAGE_DIR/history.jsonl') -eq 3 ]"
+"$cu" show --html > "$T/pop.html"
+check "popover page: bars, week chart, sessions" "grep -q 'Week (7 d)' '$T/pop.html' && grep -q 'Week meter, per day' '$T/pop.html' && grep -q proj '$T/pop.html'"
+unset CLAUDE_USAGE_DIR
 
 printf '\n%d passed, %d failed, %d skipped\n' $pass $fail $skip
 [ $fail -eq 0 ]

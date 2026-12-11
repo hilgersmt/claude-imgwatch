@@ -1,0 +1,6 @@
+#!/bin/bash
+# Launcher: run claude_usage.py with the interpreter from ~/.config/imgwatch/config (IMGWATCH_PYTHON).
+# The status line needs only the stdlib; `claude-usage iterm` needs the `iterm2` module.
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+set -a; [ -f ~/.config/imgwatch/config ] && . ~/.config/imgwatch/config; set +a
+exec "${IMGWATCH_PYTHON:-python3}" "$here/claude_usage.py" "$@"
