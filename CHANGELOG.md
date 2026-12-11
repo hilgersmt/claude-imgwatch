@@ -4,6 +4,10 @@ Versions are git tags (`vMAJOR.MINOR.PATCH`); `imgwatch -V` and the pane banner 
 commit, e.g. `v0.0.5 (1a2b3c4)`, or `v0.0.5+3 (abc1234)` for work three commits past a release.
 Update with `git pull` in the repo; new Claude sessions pick it up.
 
+## v0.0.11 — 2026-12-11
+- install.sh: the iTerm2 status-bar setup said "iTerm2 is not running" while it was (`pgrep` does not
+  see iTerm2's main process) and skipped it. It now asks macOS by bundle id.
+
 ## v0.0.10 — 2026-12-11
 - **Converters can't wedge the pane**: Quick Look (`IMGWATCH_QL_TIMEOUT`, 60 s) and sips
   (`IMGWATCH_SIPS_TIMEOUT`, 30 s) now have deadlines, like ffmpeg; a hung one is reported and skipped and
