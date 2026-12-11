@@ -4,7 +4,10 @@ Versions are git tags (`vMAJOR.MINOR.PATCH`); `imgwatch -V` and the pane banner 
 commit, e.g. `v0.0.5 (1a2b3c4)`, or `v0.0.5+3 (abc1234)` for work three commits past a release.
 Update with `git pull` in the repo; new Claude sessions pick it up.
 
-## Unreleased
+## v0.0.10 — 2026-12-11
+- **Converters can't wedge the pane**: Quick Look (`IMGWATCH_QL_TIMEOUT`, 60 s) and sips
+  (`IMGWATCH_SIPS_TIMEOUT`, 30 s) now have deadlines, like ffmpeg; a hung one is reported and skipped and
+  the pane keeps updating (one qlmanage had held a pane for 22 h).
 - **claude-usage**: plan usage (5-hour session, 7-day week) always in view; choose at install with
   `install.sh --usage=statusline|iterm|swiftbar|both|none` (asked in a terminal the first time, kept in
   the config as `CLAUDE_USAGE`). Parts: a Claude Code **status line** (model · 5h bar, % and time to reset ·
