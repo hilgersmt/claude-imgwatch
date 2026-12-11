@@ -8,6 +8,7 @@ status-bar component (`claude-usage iterm`) shows them in every tab, with a popo
 
   claude-usage statusline    status-line command (settings.json "statusLine"); reads stdin
   claude-usage iterm         iTerm2 status-bar component (Python API); one instance at a time
+  claude-usage swiftbar      SwiftBar/xbar plugin output (menu bar title + dropdown)
   claude-usage show [--json] print what is known now
 """
 import argparse, datetime as dt, fcntl, html, json, os, sys, time
@@ -81,6 +82,7 @@ def record(payload, now=None):
             if any(prev.get(k) != v["pct"] for k, v in limits.items()):
                 with open(HISTORY, "a") as f:
                     f.write(json.dumps({"ts": round(now), **{k: v["pct"] for k, v in limits.items()}}) + "\n")
+                swiftbar_refresh()
         if sess["id"]:
             ss = _read(SESSIONS, {})
             ss[sess["id"]] = sess
@@ -237,6 +239,12 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:1px 0}td+td{
 """
 
 
+def popover_height(snap):
+    """Pixel height that fits popover_html(snap) without a scrollbar."""
+    return (60 + 72 * len(snap["windows"]) + (80 if any(v for _, v in per_day(now=snap["now"])) else 0)
+            + (34 + 17 * min(6, len(snap["sessions"])) if snap["sessions"] else 0))
+
+
 def popover_html(snap):
     e = html.escape
     out = [f"<html><head><meta charset='utf-8'><style>{POP_CSS}</style></head><body>"]
@@ -282,6 +290,122 @@ def popover_html(snap):
     return "".join(out)
 
 
+# ------------------------------------------------------------------ SwiftBar (menu bar)
+SB_COLOR = {"ok": "#1f9d55,#4cc38a", "warn": "#c77700,#f0a33a", "bad": "#d12f2f,#ef5b5b"}
+SB_GREY = "#6e6e73,#98989d"
+# Title colours per span need ansi=true. SwiftBar ignores 24-bit codes and maps 256-colour ones to
+# its own palette (173, the nearest xterm colour to the Claude mark #D97757, shows as orange).
+CLAUDE_ORANGE = 173
+SB_ANSI = {"warn": 214, "bad": 203, "stale": 246}
+
+
+def _ansi(text, code):
+    return f"\033[38;5;{code}m{text}\033[0m"
+
+
+def _sb(text, **params):
+    return text.replace("|", "¦") + (" | " + " ".join(f"{k}={v}" for k, v in params.items()) if params else "")
+
+
+def swiftbar_text(snap, style=None):
+    """SwiftBar/xbar plugin output: header (menu-bar title), ---, dropdown lines."""
+    style = style or os.environ.get("CLAUDE_USAGE_SWIFTBAR_TITLE", "labels")
+    stale = snap["age"] is not None and snap["age"] > STALE_S
+    wins = {w["name"]: w for w in snap["windows"]}
+    out = []
+    star = _ansi("✻", CLAUDE_ORANGE)
+    if not wins:
+        out.append(_sb(f"{star} –", ansi="true", tooltip="Claude usage: no data yet"))
+    else:
+        worst = max((w["state"] for w in wins.values()), key=["ok", "warn", "bad"].index)
+        num = lambda w: "↺" if w["reset_passed"] else f"{w['pct']:.0f}"
+        five, week = wins.get("five_hour"), wins.get("seven_day")
+        if style == "session" and five:
+            t = f"5h {num(five)}%"
+        elif style == "icon":
+            t = ""
+        elif style == "compact":
+            t = "·".join(num(w) for w in (five, week) if w)
+        else:   # labels
+            t = " · ".join(f"{w['label']} {num(w)}{'' if w['reset_passed'] else '%'}" for w in (five, week) if w)
+        tips = []
+        for w, name in ((five, "Session"), (week, "Week")):
+            if not w:
+                continue
+            when = ""
+            if w["resets_at"] and not w["reset_passed"]:
+                r = dt.datetime.fromtimestamp(w["resets_at"])
+                when = f", resets {r.strftime('%H:%M') if w is five else r.strftime('%a %H:%M')}"
+            tips.append(f"{name} {num(w)}%{when}")
+        tint = "stale" if stale else worst if worst != "ok" else None
+        if style == "icon" and tint:
+            star = _ansi("✻", SB_ANSI[tint])   # icon only: the mark itself carries the warning
+        elif t and tint:
+            t = _ansi(t, SB_ANSI[tint])
+        out.append(_sb(f"{star} {t}".rstrip(), ansi="true", tooltip="Claude usage: " + "; ".join(tips)))
+    out.append("---")
+    age = f"updated {dur(snap['age'])} ago" if snap["age"] is not None else "no data yet"
+    out.append(_sb(f"CLAUDE USAGE · {age}" + (" (stale)" if stale else ""), size=11, color=SB_GREY))
+    if not wins:
+        out.append(_sb("Numbers arrive with the next Claude Code status-line update", size=12))
+        out.append(_sb("(subscription logins only; needs the claude-usage status line)", size=11, color=SB_GREY))
+    for name, label in (("five_hour", "Session 5h"), ("seven_day", "Week 7d  ")):
+        w = wins.get(name)
+        if not w:
+            continue
+        if w["reset_passed"]:
+            out.append(_sb(f"{label}  window reset", font="Menlo", size=13))
+            continue
+        out.append(_sb(f"{label}  {bar(w['pct'], 10)} {w['pct']:3.0f}%", font="Menlo", size=13,
+                       color=SB_COLOR[w["state"]]))
+        when = ""
+        if w["resets_at"]:
+            t = dt.datetime.fromtimestamp(w["resets_at"])
+            when = t.strftime("%H:%M") if name == "five_hour" else t.strftime("%a %H:%M")
+        left = f" ({dur(w['left'])})" if w["left"] and w["left"] > 0 else ""
+        verdict = {"ok": "on pace", "warn": "ahead of pace", "bad": "near the limit"}[w["state"]]
+        proj = f" · → ~{min(w['proj'], 999):.0f}% at reset" if w["proj"] else ""
+        out.append(_sb(f"   resets {when}{left} · {verdict}{proj}", size=12, color=SB_GREY))
+    days = per_day(now=snap["now"])
+    if any(v for _, v in days):
+        top = max(v for _, v in days)
+        ticks = "▁▂▃▄▅▆▇█"
+        spark = "".join(" " if v <= 0 else ticks[min(7, int(v / top * 7.999))] for _, v in days)
+        out.append(_sb(f"This week  {spark}  ({days[0][0].strftime('%a')}–today)", font="Menlo", size=13,
+                       tooltip="Week meter: % points added per day"))
+    if snap["sessions"]:
+        out.append("---")
+        out.append(_sb("SESSIONS (last 6 h) · context", size=11, color=SB_GREY))
+        for s in snap["sessions"][:6]:
+            where = os.path.basename((s.get("cwd") or "").rstrip("/")) or "~"
+            ctx = f"{s['ctx']:.0f}%" if s.get("ctx") is not None else "–"
+            out.append(_sb(f"{where} · ctx {ctx} · {dur(snap['now'] - s['ts'])} ago", size=13))
+    out.append("---")
+    page = os.path.join(DIR, "usage.html")
+    try:
+        os.makedirs(DIR, exist_ok=True)
+        with open(page, "w") as f:
+            f.write(popover_html(snap))
+        out.append(_sb("Details…", href="file://" + page, webview="true", webvieww=360,
+                       webviewh=popover_height(snap)))
+    except OSError:
+        pass
+    out.append(_sb("Refresh", refresh="true"))
+    return "\n".join(out)
+
+
+def swiftbar_refresh():
+    """Ask SwiftBar to re-run the plugin now (status line saw new numbers)."""
+    if "swiftbar" not in os.environ.get("CLAUDE_USAGE_WIDGETS", ""):
+        return
+    try:
+        import subprocess
+        subprocess.Popen(["open", "-g", "swiftbar://refreshplugin?name=claude-usage"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
 def run_iterm(cadence):
     import iterm2
 
@@ -307,9 +431,8 @@ def run_iterm(cadence):
 
         async def onclick(session_id):
             snap = snapshot()
-            h = 120 + 62 * len(snap["windows"]) + (70 if any(v for _, v in per_day()) else 0) \
-                + (28 + 18 * min(6, len(snap["sessions"])) if snap["sessions"] else 0)
-            await component.async_open_popover(session_id, popover_html(snap), iterm2.util.Size(360, h))
+            await component.async_open_popover(session_id, popover_html(snap),
+                                               iterm2.util.Size(360, popover_height(snap)))
 
         await component.async_register(connection, usage, onclick=onclick)
 
@@ -325,6 +448,10 @@ def main(argv=None):
     s.add_argument("--no-color", action="store_true")
     i = sub.add_parser("iterm", help="register the iTerm2 status-bar component and keep it updated")
     i.add_argument("--cadence", type=float, default=15, help="seconds between refreshes (15)")
+    sb = sub.add_parser("swiftbar", help="SwiftBar/xbar plugin output")
+    sb.add_argument("--title", choices=["labels", "compact", "session", "icon"],
+                    help="menu-bar title: '✻ 5h 9%% · 7d 18%%' (labels), '✻ 9·18' (compact), '✻ 5h 9%%' "
+                         "(session), '✻' (icon); default CLAUDE_USAGE_SWIFTBAR_TITLE or labels")
     sh = sub.add_parser("show", help="print the current numbers")
     sh.add_argument("--json", action="store_true")
     sh.add_argument("--html", action="store_true", help="print the popover page")
@@ -339,6 +466,12 @@ def main(argv=None):
             print(statusline_text(payload, color=not a.no_color))
         except Exception as ex:  # a status line must never show a traceback
             print(f"✻ claude-usage: {type(ex).__name__}")
+        return 0
+    if a.cmd == "swiftbar":
+        try:
+            print(swiftbar_text(snapshot(), a.title))
+        except Exception as ex:  # keep the menu bar item alive
+            print(f"✻ ! | color=red\n---\nclaude-usage: {type(ex).__name__}: {ex}")
         return 0
     if a.cmd == "iterm":
         return run_iterm(a.cadence)
