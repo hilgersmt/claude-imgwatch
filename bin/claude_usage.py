@@ -296,7 +296,7 @@ SB_GREY = "#6e6e73,#98989d"
 # Title colours per span need ansi=true. SwiftBar ignores 24-bit codes and maps 256-colour ones to
 # its own palette (173, the nearest xterm colour to the Claude mark #D97757, shows as orange).
 CLAUDE_ORANGE = 173
-SB_ANSI = {"warn": 214, "bad": 203, "stale": 246}
+SB_ANSI = {"warn": 214, "bad": 196, "stale": 246}   # 203 shows orange-red, too close to the ✻
 
 
 def _ansi(text, code):
@@ -318,16 +318,19 @@ def swiftbar_text(snap, style=None):
         out.append(_sb(f"{star} –", ansi="true", tooltip="Claude usage: no data yet"))
     else:
         worst = max((w["state"] for w in wins.values()), key=["ok", "warn", "bad"].index)
-        num = lambda w: "↺" if w["reset_passed"] else f"{w['pct']:.0f}"
+        def num(w, pct=""):   # each number in its own window's colour: amber ahead of pace / ≥75 %, red ≥90 %
+            n = "↺" if w["reset_passed"] else f"{w['pct']:.0f}{pct}"
+            return n if stale or w["state"] == "ok" else _ansi(n, SB_ANSI[w["state"]])
         five, week = wins.get("five_hour"), wins.get("seven_day")
         if style == "session" and five:
-            t = f"5h {num(five)}%"
+            t = f"5h {num(five, '%')}"
         elif style == "icon":
             t = ""
         elif style == "compact":
             t = "·".join(num(w) for w in (five, week) if w)
         else:   # labels
-            t = " · ".join(f"{w['label']} {num(w)}{'' if w['reset_passed'] else '%'}" for w in (five, week) if w)
+            t = " · ".join(f"{w['label']} {num(w, '%')}" for w in (five, week) if w)
+        plain = lambda w: "↺" if w["reset_passed"] else f"{w['pct']:.0f}"
         tips = []
         for w, name in ((five, "Session"), (week, "Week")):
             if not w:
@@ -336,12 +339,11 @@ def swiftbar_text(snap, style=None):
             if w["resets_at"] and not w["reset_passed"]:
                 r = dt.datetime.fromtimestamp(w["resets_at"])
                 when = f", resets {r.strftime('%H:%M') if w is five else r.strftime('%a %H:%M')}"
-            tips.append(f"{name} {num(w)}%{when}")
-        tint = "stale" if stale else worst if worst != "ok" else None
-        if style == "icon" and tint:
-            star = _ansi("✻", SB_ANSI[tint])   # icon only: the mark itself carries the warning
-        elif t and tint:
-            t = _ansi(t, SB_ANSI[tint])
+            tips.append(f"{name} {plain(w)}%{when}")
+        if style == "icon" and (stale or worst != "ok"):
+            star = _ansi("✻", SB_ANSI["stale" if stale else worst])   # icon only: the mark carries it
+        elif stale:
+            t = _ansi(t, SB_ANSI["stale"])
         out.append(_sb(f"{star} {t}".rstrip(), ansi="true", tooltip="Claude usage: " + "; ".join(tips)))
     out.append("---")
     age = f"updated {dur(snap['age'])} ago" if snap["age"] is not None else "no data yet"
