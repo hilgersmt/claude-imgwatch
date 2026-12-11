@@ -142,7 +142,7 @@ case "$usage" in
   iterm|both)
     if [ -z "$apps" ]; then echo "  (skipped: CLAUDE_USAGE_NO_APPS)"
     elif [ -n "$dry" ]; then echo "  (dry run: would turn on the default profile's status bar, add Claude usage, start the item)"
-    elif ! pgrep -xq iTerm2; then echo "  !! iTerm2 is not running: start it and re-run, or do it by hand (README, claude-usage)"
+    elif [ "$(osascript -e 'application id "com.googlecode.iterm2" is running' 2>/dev/null)" != true ]; then echo "  !! iTerm2 is not running: start it and re-run, or do it by hand (README, claude-usage)"
     elif out=$("$repo/bin/claude-usage" iterm --add-to-bar 2>&1); then
       echo "  ok   $out"
       if iterm_running; then echo "  ok   item running"
