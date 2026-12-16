@@ -60,6 +60,34 @@ def _limit(d):
     return {"pct": float(pct), "resets_at": _epoch(d.get("resets_at"))}
 
 
+def owner(start=None):
+    """The claude process this status line belongs to, as (pid, tty).
+
+    Claude Code runs the status-line command as its own child, so walking up the parents finds it.
+    One `ps` for the whole table, and only ever called once per session -- the answer cannot change
+    for the life of a session, so record() caches it in sessions.json.
+    """
+    try:
+        import subprocess
+        tab = {}
+        for line in subprocess.run(["ps", "-eo", "pid=,ppid=,tty=,comm="], capture_output=True,
+                                   text=True, timeout=5).stdout.splitlines():
+            f = line.split(None, 3)
+            if len(f) == 4:
+                tab[int(f[0])] = (int(f[1]), f[2], f[3])
+        pid = start or os.getppid()
+        for _ in range(8):                       # statusline -> (shell?) -> claude
+            if pid not in tab:
+                break
+            ppid, tty, comm = tab[pid]
+            if os.path.basename(comm.strip()) == "claude":
+                return pid, (f"/dev/{tty}" if tty not in ("??", "-", "") else None)
+            pid = ppid
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None, None
+
+
 def record(payload, now=None):
     """Save what one status-line payload tells us. Returns (limits, session) as stored."""
     now = now or time.time()
@@ -72,12 +100,20 @@ def record(payload, now=None):
     model = payload.get("model") or {}
     sess = {"id": payload.get("session_id", ""), "cwd": (payload.get("workspace") or {}).get("current_dir")
             or payload.get("cwd", ""), "ctx": cw.get("used_percentage"),
+            "name": payload.get("session_name") or "",
             "model": model.get("display_name") or model.get("id", ""), "ts": now}
     with open(os.path.join(DIR, ".lock"), "w") as lk:   # parallel sessions write the same files
         fcntl.flock(lk, fcntl.LOCK_EX)
         if limits:
             old = _read(LATEST, {})
-            _write(LATEST, {"ts": now, "limits": limits, "plan": payload.get("subscription_type")})
+            # Carry a window forward when this payload doesn't mention it. Some status-line
+            # payloads report only seven_day (48 of 274 here), and replacing the stored dict
+            # wholesale made the 5 h row -- and its segment of the menu-bar title -- vanish
+            # until a complete payload arrived. window() renders an entry whose resets_at has
+            # passed as "window reset", so a carried-over entry degrades instead of lying.
+            merged = dict(old.get("limits") or {})
+            merged.update(limits)
+            _write(LATEST, {"ts": now, "limits": merged, "plan": payload.get("subscription_type")})
             prev = {k: (old.get("limits") or {}).get(k, {}).get("pct") for k in WINDOWS}
             if any(prev.get(k) != v["pct"] for k, v in limits.items()):
                 with open(HISTORY, "a") as f:
@@ -85,6 +121,16 @@ def record(payload, now=None):
                 swiftbar_refresh()
         if sess["id"]:
             ss = _read(SESSIONS, {})
+            was = ss.get(sess["id"]) or {}
+            # Re-resolve as soon as the cached pid is gone. A session SURVIVES its process -- quit
+            # and reopen, or resume, and the same session id runs under a new pid, often in a new
+            # tab. Caching the first answer forever left live sessions reporting dead, which sent
+            # their click to the resume branch and opened a duplicate tab beside the real one.
+            # The ps only runs when the cache has actually gone stale, so this stays once-ish.
+            if alive(was) is True:
+                sess["pid"], sess["tty"] = was["pid"], was.get("tty")
+            else:
+                sess["pid"], sess["tty"] = owner()
             ss[sess["id"]] = sess
             _write(SESSIONS, {k: v for k, v in ss.items() if now - v.get("ts", 0) < SESSION_TTL})
         _prune_history(now)
@@ -123,12 +169,182 @@ def window(name, lim, now):
             "resets_at": r, "reset_passed": reset_passed, "proj": proj, "state": state}
 
 
+def session_label(s):
+    """What to call a session in a list: its own name, else the folder it runs in.
+
+    The rows used to show basename(cwd) and nothing else, so sessions sharing a parent folder all
+    read the same and matched nothing you recognised -- meanwhile the payload had been carrying a
+    real session_name all along and it was being thrown away.
+    """
+    name = (s.get("name") or "").strip() or os.path.basename((s.get("cwd") or "").rstrip("/")) or "~"
+    return name if len(name) <= 26 else name[:25] + "…"
+
+
+def alive(s):
+    """True / False whether the process owning this session still exists, None if unrecorded.
+
+    Nothing removes a session when it exits, so the list was really 'seen in the last 6 h'. A pid
+    we never recorded (sessions from before pid capture) answers None, not False: claiming a live
+    session is dead is the one mistake that would matter once clicking can resume it. Signal 0
+    only probes. A recycled pid could report a dead session as live, which is just today's
+    behaviour, never the dangerous direction.
+    """
+    pid = s.get("pid")
+    if not pid:
+        return None
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (OSError, ValueError):
+        return None
+    return True
+
+
+# iTerm2 only: the click action drives it by AppleScript. A machine without it simply gets rows
+# with no action, which render exactly as before.
+ITERM = os.environ.get("CLAUDE_USAGE_ITERM") or next(
+    (d for d in ("/Applications/iTerm.app", os.path.expanduser("~/Applications/iTerm.app"))
+     if os.path.isdir(d)), None)
+SELF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude-usage")
+
+
+def _osa(src):
+    """Run an AppleScript, return (ok, trimmed output)."""
+    try:
+        import subprocess
+        r = subprocess.run(["osascript", "-"], input=src, capture_output=True, text=True, timeout=25)
+        return r.returncode == 0, (r.stdout or r.stderr).strip()
+    except (OSError, subprocess.SubprocessError):
+        return False, ""
+
+
+def _as(text):
+    """A Python string as an AppleScript string literal."""
+    return '"' + str(text).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _iterm_running():
+    """Whether iTerm2 is up. `pgrep` cannot see its main process, hence the AppleScript."""
+    ok, out = _osa('return (application id "com.googlecode.iterm2" is running)')
+    return ok and out.strip() == "true"
+
+
+def _iterm_wake(timeout=25):
+    """Make sure iTerm2 is actually up before scripting it.
+
+    `tell application "iTerm2"` is supposed to launch it, but cold-start clicks did nothing at all,
+    so don't depend on that: `open -a` is the launcher that works here, then wait until the app
+    answers. A running app is still not a ready one, so the scripts also wait for a window.
+    """
+    if _iterm_running():
+        return True
+    try:
+        import subprocess
+        subprocess.run(["open", "-a", ITERM], timeout=20,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    end = time.time() + timeout
+    while time.time() < end:
+        if _iterm_running():
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def _open_log(*bits):
+    """One line per click. A click that silently does nothing is impossible to debug otherwise."""
+    try:
+        path = os.path.join(DIR, "open.log")
+        if os.path.exists(path) and os.path.getsize(path) > 64_000:
+            keep = open(path).readlines()[-200:]
+            open(path, "w").writelines(keep)
+        with open(path, "a") as f:
+            f.write(f"{dt.datetime.now():%F %T} " + " ".join(str(b) for b in bits) + "\n")
+    except OSError:
+        pass
+
+
+def open_session(sid):
+    """Click target for a session row: go to its terminal if it is still running, resume it if it
+    is certainly not.
+
+    It never resumes a session whose liveness is UNKNOWN. `claude --resume` on a conversation that
+    is actually live would put a second process on it, and alive() answers None for every session
+    recorded before pids were captured -- so unknown gets at most a plain 'bring iTerm2 forward'.
+    """
+    s = (_read(SESSIONS, {}) or {}).get(sid)
+    if not s or not ITERM:
+        _open_log(sid, "giving up: known=%s iterm=%s" % (bool(s), bool(ITERM)))
+        return 1
+    state, tty = alive(s), s.get("tty")
+    _open_log(sid, f"live={state} tty={tty} pid={s.get('pid')}")
+    if state is not False and tty and _iterm_running():
+        ok, out = _osa(f"""
+tell application "iTerm2"
+  repeat with w in windows
+    repeat with t in tabs of w
+      repeat with ss in sessions of t
+        if tty of ss is {_as(tty)} then
+          select w
+          tell w to select t
+          tell t to select ss
+          activate
+          return "focused"
+        end if
+      end repeat
+    end repeat
+  end repeat
+end tell
+return "gone"
+""")
+        _open_log(sid, f"focus -> ok={ok} {out!r}")
+        if ok and out == "focused":
+            return 0
+    if state is False:
+        import shlex
+        cwd = s.get("cwd") or ""
+        if not os.path.isdir(cwd):
+            cwd = os.path.expanduser("~")
+        cmd = f"cd {shlex.quote(cwd)} && claude --resume {shlex.quote(sid)}"
+        if not _iterm_wake():
+            _open_log(sid, "resume -> iTerm2 would not start")
+            return 1
+        # A tab in the window already open, not another window. `activate` also LAUNCHES iTerm2
+        # when it is not running, but the app needs a moment before it has any window to put a tab
+        # in -- without the wait a cold start silently did nothing at all.
+        ok, _ = _osa(f"""
+tell application "iTerm2"
+  activate
+  repeat 60 times
+    if (count of windows) > 0 then exit repeat
+    delay 0.1
+  end repeat
+  if (count of windows) is 0 then
+    set tgt to current session of (create window with default profile)
+  else
+    tell current window to set tgt to current session of (create tab with default profile)
+  end if
+  tell tgt to write text {_as(cmd)}
+end tell""")
+        _open_log(sid, f"resume -> ok={ok} cwd={cwd}")
+        return 0 if ok else 1
+    _iterm_wake()
+    ok, _ = _osa('tell application "iTerm2" to activate')
+    _open_log(sid, f"activate only -> ok={ok}")
+    return 0
+
+
 def snapshot(now=None):
     now = now or time.time()
     latest = _read(LATEST, {})
     wins = [window(k, latest["limits"][k], now) for k in WINDOWS if k in latest.get("limits", {})]
-    sessions = sorted(_read(SESSIONS, {}).values(), key=lambda s: -s.get("ts", 0))
-    sessions = [s for s in sessions if now - s.get("ts", 0) < SESSION_TTL]
+    sessions = [dict(s, live=alive(s)) for s in _read(SESSIONS, {}).values()
+                if now - s.get("ts", 0) < SESSION_TTL]
+    sessions.sort(key=lambda s: (s["live"] is False, -s.get("ts", 0)))   # ended ones last
     return {"now": now, "ts": latest.get("ts"), "age": (now - latest["ts"]) if latest.get("ts") else None,
             "plan": latest.get("plan"), "windows": wins, "sessions": sessions}
 
@@ -280,8 +496,9 @@ def popover_html(snap):
     if snap["sessions"]:
         out.append("<div class='row'><h4>Sessions (last 6 h)<span>context</span></h4><table>")
         for s in snap["sessions"][:6]:
-            where = os.path.basename((s.get("cwd") or "").rstrip("/")) or "~"
-            ctx = f"{s['ctx']:.0f}%" if s.get("ctx") is not None else "—"
+            where = session_label(s)
+            ctx = ("ended" if s.get("live") is False else
+                   f"{s['ctx']:.0f}%" if s.get("ctx") is not None else "—")
             out.append(f"<tr><td>{e(where)} <span style='color:#9aa0aa'>· {dur(snap['now'] - s['ts'])} ago</span></td><td>{ctx}</td></tr>")
         out.append("</table></div>")
     age = f"updated {dur(snap['age'])} ago" if snap["age"] is not None else "no data yet"
@@ -292,11 +509,15 @@ def popover_html(snap):
 
 # ------------------------------------------------------------------ SwiftBar (menu bar)
 SB_COLOR = {"ok": "#1f9d55,#4cc38a", "warn": "#c77700,#f0a33a", "bad": "#d12f2f,#ef5b5b"}
-SB_GREY = "#6e6e73,#98989d"
+SB_GREY = "#5b5b61,#a8a8ae"   # small captions (CLAUDE USAGE, SESSIONS) -- quiet but legible
+SB_SUB = "#4a4a50,#c6c6cc"    # secondary lines that carry real numbers; brighter than a caption
+SB_WHITE = "#1d1d1f,#ffffff"  # the menu's own title; plain white would vanish in light mode
+SZ_BODY, SZ_CAP = 13, 12      # just two sizes in the whole menu
 # Title colours per span need ansi=true. SwiftBar ignores 24-bit codes and maps 256-colour ones to
 # its own palette (173, the nearest xterm colour to the Claude mark #D97757, shows as orange).
 CLAUDE_ORANGE = 173
 SB_ANSI = {"warn": 214, "bad": 196, "stale": 246}   # 203 shows orange-red, too close to the ✻
+SB_ORANGE = "#D97757"                               # the Claude mark's exact orange, for the week bars
 
 
 def _ansi(text, code):
@@ -304,7 +525,11 @@ def _ansi(text, code):
 
 
 def _sb(text, **params):
-    return text.replace("|", "¦") + (" | " + " ".join(f"{k}={v}" for k, v in params.items()) if params else "")
+    def val(v):
+        v = str(v).replace('"', "'")
+        return f'"{v}"' if " " in v or "=" in v else v     # SwiftBar splits params on spaces:
+    return (text.replace("|", "¦")                          # an unquoted value swallows the rest
+            + (" | " + " ".join(f"{k}={val(v)}" for k, v in params.items()) if params else ""))
 
 
 def swiftbar_text(snap, style=None):
@@ -330,7 +555,7 @@ def swiftbar_text(snap, style=None):
             t = "·".join(num(w) for w in (five, week) if w)
         else:   # labels
             t = " · ".join(f"{w['label']} {num(w, '%')}" for w in (five, week) if w)
-        plain = lambda w: "↺" if w["reset_passed"] else f"{w['pct']:.0f}"
+        plain = lambda w: "↺" if w["reset_passed"] else f"{w['pct']:.0f}%"
         tips = []
         for w, name in ((five, "Session"), (week, "Week")):
             if not w:
@@ -339,7 +564,7 @@ def swiftbar_text(snap, style=None):
             if w["resets_at"] and not w["reset_passed"]:
                 r = dt.datetime.fromtimestamp(w["resets_at"])
                 when = f", resets {r.strftime('%H:%M') if w is five else r.strftime('%a %H:%M')}"
-            tips.append(f"{name} {plain(w)}%{when}")
+            tips.append(f"{name} {plain(w)}{when}")
         if style == "icon" and (stale or worst != "ok"):
             star = _ansi("✻", SB_ANSI["stale" if stale else worst])   # icon only: the mark carries it
         elif stale:
@@ -347,18 +572,18 @@ def swiftbar_text(snap, style=None):
         out.append(_sb(f"{star} {t}".rstrip(), ansi="true", tooltip="Claude usage: " + "; ".join(tips)))
     out.append("---")
     age = f"updated {dur(snap['age'])} ago" if snap["age"] is not None else "no data yet"
-    out.append(_sb(f"CLAUDE USAGE · {age}" + (" (stale)" if stale else ""), size=11, color=SB_GREY))
+    out.append(_sb(f"CLAUDE USAGE · {age}" + (" (stale)" if stale else ""), size=SZ_CAP, color=SB_WHITE))
     if not wins:
-        out.append(_sb("Numbers arrive with the next Claude Code status-line update", size=12))
-        out.append(_sb("(subscription logins only; needs the claude-usage status line)", size=11, color=SB_GREY))
+        out.append(_sb("Numbers arrive with the next Claude Code status-line update", size=SZ_BODY))
+        out.append(_sb("(subscription logins only; needs the claude-usage status line)", size=SZ_CAP, color=SB_GREY))
     for name, label in (("five_hour", "Session 5h"), ("seven_day", "Week 7d   ")):
         w = wins.get(name)
         if not w:
             continue
         if w["reset_passed"]:
-            out.append(_sb(f"{label}  window reset", font="Menlo", size=13))
+            out.append(_sb(f"{label}  window reset", font="Menlo", size=SZ_BODY))
             continue
-        out.append(_sb(f"{label}  {bar(w['pct'], 10)} {w['pct']:3.0f}%", font="Menlo", size=13,
+        out.append(_sb(f"{label}  {bar(w['pct'], 10)} {w['pct']:3.0f}%", font="Menlo", size=SZ_BODY,
                        color=SB_COLOR[w["state"]]))
         when = ""
         if w["resets_at"]:
@@ -367,32 +592,63 @@ def swiftbar_text(snap, style=None):
         left = f" ({dur(w['left'])})" if w["left"] and w["left"] > 0 else ""
         verdict = {"ok": "on pace", "warn": "ahead of pace", "bad": "near the limit"}[w["state"]]
         proj = f" · → ~{min(w['proj'], 999):.0f}% at reset" if w["proj"] else ""
-        out.append(_sb(f"   resets {when}{left} · {verdict}{proj}", size=12, color=SB_GREY))
+        out.append(_sb(f"\u00a0\u00a0\u00a0resets {when}{left} · {verdict}{proj}", size=SZ_CAP, color=SB_SUB))
     days = per_day(now=snap["now"])
     if any(v for _, v in days):
         top = max(v for _, v in days)
         ticks = "▁▂▃▄▅▆▇█"
-        spark = "".join(" " if v <= 0 else ticks[min(7, int(v / top * 7.999))] for _, v in days)
-        out.append(_sb(f"This week  {spark}  ({days[0][0].strftime('%a')}–today)", font="Menlo", size=13,
-                       tooltip="Week meter: % points added per day"))
+        # SwiftBar strips leading whitespace from a menu line, so nothing can be indented into
+        # position: the chart gets its own caption and both rows start hard left, every cell the
+        # same width in Menlo (which gives the block glyphs a letter's advance). A day with no
+        # usage draws ░ rather than blanks for the same reason -- a blank leading cell would be
+        # trimmed and slide the whole row off its labels. Rightmost column is today.
+        cell = 4
+        # color=, not ansi: SwiftBar ignores 24-bit ansi and maps 256-colour codes to its own
+        # palette, so no escape code reproduces #D97757 -- 173, the nearest cube colour, renders
+        # visibly yellower. color= is exact but paints the whole line, so a day with no usage is
+        # told apart by weight (░ against a solid block) rather than by colour.
+        # A day with no usage draws the ▁ baseline and a day with any usage starts at ▂, so the
+        # lightest mark in the row always means zero. ░ used to fill that slot and was wrong twice
+        # over: a 25% dither over the full cell height carries more ink than a small real bar, so
+        # the empty days read as the loud ones.
+        bars = " ".join("▁" * cell if v <= 0 else ticks[1 + min(6, int(v / top * 6.999))] * cell
+                        for _, v in days)
+        axis = " ".join(f"{d.strftime('%a')[:2]:<{cell}}" for d, _ in days).rstrip()
+        out.append("---")
+        out.append(_sb("THIS WEEK · % points added per day", size=SZ_CAP, color=SB_GREY))
+        out.append(_sb(bars, font="Menlo", size=SZ_BODY, color=SB_ORANGE,
+                       tooltip="Rightmost column is today"))
+        out.append(_sb(axis, font="Menlo", size=SZ_BODY, color=SB_SUB))
     if snap["sessions"]:
         out.append("---")
-        out.append(_sb("SESSIONS (last 6 h) · context", size=11, color=SB_GREY))
+        out.append(_sb("SESSIONS (last 6 h) · context", size=SZ_CAP, color=SB_GREY))
         for s in snap["sessions"][:6]:
-            where = os.path.basename((s.get("cwd") or "").rstrip("/")) or "~"
+            ended = s.get("live") is False
             ctx = f"{s['ctx']:.0f}%" if s.get("ctx") is not None else "–"
-            out.append(_sb(f"{where} · ctx {ctx} · {dur(snap['now'] - s['ts'])} ago", size=13))
+            # Clickable only when there is something safe to do: a terminal to go back to, or a
+            # session known to have finished. Unknown liveness with no tty gets a plain row.
+            click = bool(ITERM) and bool(s.get("tty") or ended)
+            what = (" · click to resume it in a new window" if ended else
+                    " · click to go to its window") if click else ""
+            par = {"size": SZ_BODY,
+                   "tooltip": f"{s.get('cwd') or '?'} · {s.get('model') or '?'}{what}"}
+            if ended:
+                par["color"] = SB_SUB
+            if click:
+                par.update(shell=SELF, param1="open", param2=s["id"], terminal="false")
+            out.append(_sb(f"{session_label(s)} · {'ended' if ended else 'ctx ' + ctx}"
+                           f" · {dur(snap['now'] - s['ts'])} ago", **par))
     out.append("---")
     page = os.path.join(DIR, "usage.html")
     try:
         os.makedirs(DIR, exist_ok=True)
         with open(page, "w") as f:
             f.write(popover_html(snap))
-        out.append(_sb("Details…", href="file://" + page, webview="true", webvieww=360,
+        out.append(_sb("Details…", size=SZ_BODY, href="file://" + page, webview="true", webvieww=360,
                        webviewh=popover_height(snap)))
     except OSError:
         pass
-    out.append(_sb("Refresh", refresh="true"))
+    out.append(_sb("Refresh", size=SZ_BODY, refresh="true"))
     return "\n".join(out)
 
 
@@ -532,6 +788,8 @@ def main(argv=None):
     sb.add_argument("--title", choices=["labels", "compact", "session", "icon"],
                     help="menu-bar title: '✻ 5h 9%% · 7d 18%%' (labels), '✻ 9·18' (compact), '✻ 5h 9%%' "
                          "(session), '✻' (icon); default CLAUDE_USAGE_SWIFTBAR_TITLE or labels")
+    op = sub.add_parser("open", help="focus a session's iTerm2 window, or resume it if it ended")
+    op.add_argument("session_id")
     sh = sub.add_parser("show", help="print the current numbers")
     sh.add_argument("--json", action="store_true")
     sh.add_argument("--html", action="store_true", help="print the popover page")
@@ -553,6 +811,8 @@ def main(argv=None):
         except Exception as ex:  # keep the menu bar item alive
             print(f"✻ ! | color=red\n---\nclaude-usage: {type(ex).__name__}: {ex}")
         return 0
+    if a.cmd == "open":
+        return open_session(a.session_id)
     if a.cmd == "iterm":
         return iterm_add_to_bar(a.cadence, a.profile) if a.add_to_bar else run_iterm(a.cadence)
     snap = snapshot()

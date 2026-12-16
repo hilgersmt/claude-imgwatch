@@ -4,6 +4,31 @@ Versions are git tags (`vMAJOR.MINOR.PATCH`); `imgwatch -V` and the pane banner 
 commit, e.g. `v0.0.5 (1a2b3c4)`, or `v0.0.5+3 (abc1234)` for work three commits past a release.
 Update with `git pull` in the repo; new Claude sessions pick it up.
 
+## v0.0.12 — 2026-12-16
+
+- **The 5-hour row no longer disappears.** Some status-line payloads report only the 7-day window
+  (48 of 274 on one machine); `record()` replaced the stored limits wholesale, so those payloads
+  erased the 5-hour numbers and every widget dropped the row until a full payload arrived. The
+  windows are now merged onto what was last known. (History still logs only what was reported.)
+- **SwiftBar menu: a labelled week chart.** Seven columns of blocks, one per day, with the weekday
+  under each and `% points added` as the caption, in the Claude mark's orange (`#D97757`). A day
+  with no usage draws the baseline `▁` and any usage starts at `▂`, so the lightest mark in the row
+  always means zero. Font sizes across the menu are down to two.
+- **SwiftBar menu: SESSIONS rows are real.** Each row shows the session's own name (it was showing
+  `basename(cwd)`, so sessions under one parent folder were indistinguishable), whether it is still
+  running, and its context use. Clicking a row **focuses that session's iTerm2 tab**, or, if the
+  session is certainly gone, opens a new tab running `claude --resume <id>` in its old directory —
+  also available as `claude-usage open <session-id>`. iTerm2 is launched if it is not running.
+  A row does nothing when liveness cannot be determined, so a live conversation is never resumed
+  twice. Clicks are logged to `~/.claude/usage/open.log`. Needs a one-time macOS Automation
+  approval (SwiftBar → iTerm2); without iTerm2 the menu renders exactly as before.
+- **Fix: menu parameters containing spaces are quoted.** SwiftBar splits parameters on spaces, so
+  an unquoted `tooltip=` silently swallowed the `color=` after it and rows rendered grey. This had
+  also been truncating the menu-bar title's tooltip.
+- Nothing in the menu relies on indentation any more: SwiftBar strips leading whitespace from every
+  line, including non-breaking spaces, which had been quietly flattening the `resets …` sub-lines.
+- Tests: 108 checks (up from 97).
+
 ## v0.0.11 — 2026-12-11
 - install.sh: the iTerm2 status-bar setup said "iTerm2 is not running" while it was (`pgrep` does not
   see iTerm2's main process) and skipped it. It now asks macOS by bundle id.

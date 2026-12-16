@@ -451,6 +451,80 @@ check "widget: near the limit = red dot" "[[ \"\$('$cu' show)\" == '✻ 🔴'* ]
 pl 95 -60 30 86400 | "$cu" statusline >/dev/null
 check "widget: a window past its reset shows 'reset', not the old %" "'$cu' show | grep -q '5h reset'"
 check "history: one line per change (10/20, 60/30, 95/30)" "[ \$(wc -l < '$CLAUDE_USAGE_DIR/history.jsonl') -eq 3 ]"
+# Some real status-line payloads carry only seven_day. Replacing the stored limits wholesale
+# made the 5 h row -- and its segment of the menu-bar title -- vanish until a full payload came.
+pl 40 3600 50 86400 | "$cu" statusline >/dev/null
+printf '{"session_id":"s4","rate_limits":{"seven_day":{"used_percentage":51,"resets_at":%s}}}' $((now + 86400)) | "$cu" statusline >/dev/null
+check "a week-only payload keeps the 5 h window" "'$cu' show | grep -q '5h .* 40%' && '$cu' show | grep -q '7d .* 51%'"
+"$cu" swiftbar 2>/dev/null > "$T/sb.txt"
+"$py" - "$T/sb.txt" > "$T/axis.txt" <<'PY'
+import sys
+import re
+rows = [re.sub(r"\x1b\\[[0-9;]*m", "", l.split(" | ")[0]) for l in open(sys.argv[1]).read().split("\n")]
+i = next((i for i, r in enumerate(rows) if r.startswith("THIS WEEK")), None)
+ok = False
+if i is not None:
+    bars, axis = rows[i + 1], rows[i + 2]
+    # SwiftBar trims leading whitespace, so neither row may start with a space and every bar
+    # cell must be drawn (zero days included) or the columns slide off their labels.
+    cols = range(0, 5 * 7, 5)
+    ok = (bars[:1].strip() != "" and axis[:1].strip() != ""
+          and len([c for c in cols if axis[c:c + 2].isalpha()]) == 7
+          and all(len(bars[c:c + 4]) == 4 and bars[c:c + 4].strip() != "" for c in cols))
+print(ok)
+PY
+check "week chart: 7 labelled columns, nothing relying on an indent" "grep -qx True '$T/axis.txt'"
+"$py" - "$repo/bin" > "$T/sess.txt" <<'PY'
+import os, sys, time
+sys.path.insert(0, sys.argv[1]); import claude_usage as c
+now = time.time()
+c._write(c.SESSIONS, {
+    "a": {"id": "a", "cwd": "/w/proj",  "name": "my-session", "ctx": 12, "ts": now,      "pid": os.getpid()},
+    "b": {"id": "b", "cwd": "/w/other", "name": "",      "ctx": None,   "ts": now - 60,  "pid": 2 ** 30},
+    "c": {"id": "c", "cwd": "/w/third", "name": "",      "ctx": 3,      "ts": now - 120}})
+rows = [l.split(" | ")[0] for l in c.swiftbar_text(c.snapshot(now)).split("\n")]
+print(any(r.startswith("my-session \u00b7 ctx 12%") for r in rows),     # own name beats the folder
+      any(r.startswith("other \u00b7 ended") for r in rows),            # dead pid -> ended
+      any(r.startswith("third \u00b7 ctx 3%") for r in rows),           # no pid recorded -> not claimed dead
+      rows.index("other \u00b7 ended \u00b7 1m ago") > rows.index("third \u00b7 ctx 3% \u00b7 2m ago"))
+PY
+check "sessions: real name, 'ended' only when its process is known gone" "grep -qx 'True True True True' '$T/sess.txt'"
+"$py" - "$repo/bin" > "$T/repid.txt" <<'PY'
+import os, sys, time
+sys.path.insert(0, sys.argv[1]); import claude_usage as c
+now, pay = time.time(), lambda: {"session_id": "s1", "cwd": "/w", "rate_limits": {}}
+c.owner = lambda start=None: (2 ** 30, "/dev/ttysAAA")          # a pid that is already gone
+c.record(pay(), now)
+c.owner = lambda start=None: (os.getpid(), "/dev/ttysBBB")      # restarted, now in another tab
+c.record(pay(), now + 1)
+got = c._read(c.SESSIONS, {})["s1"]
+refreshed = got["pid"] == os.getpid() and got["tty"] == "/dev/ttysBBB"
+c.owner = lambda start=None: (12345, "/dev/ttysCCC")            # alive -> must not re-resolve
+c.record(pay(), now + 2)
+print(refreshed, c._read(c.SESSIONS, {})["s1"]["tty"] == "/dev/ttysBBB")
+PY
+check "sessions: a dead cached pid is re-resolved, a live one is left alone" "grep -qx 'True True' '$T/repid.txt'"
+"$py" - "$repo/bin" > "$T/open.txt" <<'PY'
+import os, sys, time
+sys.path.insert(0, sys.argv[1]); import claude_usage as c
+now, seen = time.time(), []
+c.ITERM = "/Applications/iTerm.app"
+c._osa = lambda src: (seen.append(src), (True, "gone"))[1]
+c._iterm_wake = lambda *a, **k: True        # never let a test actually launch iTerm2
+c._write(c.SESSIONS, {
+    "live":    {"id": "live",    "cwd": "/", "ts": now, "pid": os.getpid(), "tty": "/dev/ttys999"},
+    "dead":    {"id": "dead",    "cwd": "/", "ts": now, "pid": 2 ** 30,     "tty": "/dev/ttys998"},
+    "unknown": {"id": "unknown", "cwd": "/", "ts": now,                     "tty": "/dev/ttys997"}})
+out = []
+for sid in ("live", "dead", "unknown"):
+    seen.clear(); c.open_session(sid)
+    out.append(any("create tab" in x for x in seen))
+# only the session KNOWN to be dead may ever be resumed, and it opens a TAB, not a window
+resume = [x for x in seen if "write text" in x]
+print(out == [False, True, False],
+      all("create tab with default profile" in x and "count of windows" in x for x in resume))
+PY
+check "open: resumes only a session known to have ended, into a tab, never on unknown liveness" "grep -qx 'True True' '$T/open.txt'"
 "$cu" show --html > "$T/pop.html"
 "$py" - "$repo/bin" > "$T/layout.txt" 2>&1 <<'PY'
 import sys; sys.path.insert(0, sys.argv[1]); import claude_usage as c
