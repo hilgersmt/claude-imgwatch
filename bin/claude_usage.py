@@ -507,7 +507,7 @@ def popover_html(snap):
                    + "</div><div class='days'>" + "".join(f"<span>{d.strftime('%a')}</span>" for d, _ in days)
                    + "</div></div>")
     if snap["sessions"]:
-        out.append("<div class='row'><h4>Sessions<span>context</span></h4><table>")
+        out.append("<div class='row'><h4>Recent sessions<span>context</span></h4><table>")
         for s in snap["sessions"][:SESSION_ROWS]:
             where = session_label(s)
             ctx = ("ended" if s.get("live") is False else
@@ -635,7 +635,7 @@ def swiftbar_text(snap, style=None):
         out.append(_sb(axis, font="Menlo", size=SZ_BODY, color=SB_SUB))
     if snap["sessions"]:
         out.append("---")
-        out.append(_sb("SESSIONS · context", size=SZ_CAP, color=SB_GREY))
+        out.append(_sb("RECENT SESSIONS · context", size=SZ_CAP, color=SB_GREY))
         for s in snap["sessions"][:SESSION_ROWS]:
             ended = s.get("live") is False
             age = snap["now"] - s["ts"]

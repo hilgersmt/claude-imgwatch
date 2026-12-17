@@ -484,7 +484,7 @@ does not change login items).
   sessions have no plan limits and the status line says so.
 - Menu-bar title style: `CLAUDE_USAGE_SWIFTBAR_TITLE` in the config, `labels` (`✻ 5h 58% · 7d 31%`,
   default), `compact` (`✻ 58·31`), `session` (`✻ 5h 58%`) or `icon` (`✻`, tinted on a warning).
-- **SESSIONS**: the 8 most recent sessions (`SESSION_ROWS`), live ones first, each with its own
+- **RECENT SESSIONS**: the 8 most recent sessions (`SESSION_ROWS`), live ones first, each with its own
   name (the folder only when it has none), its context use and how long ago it was last heard from.
   Clicking one goes to its window, or resumes a finished one in a new tab. A session drops out
   after 7 days (`SESSION_TTL`), and `sessions.json` never holds more than `SESSION_MAX` (200): the
