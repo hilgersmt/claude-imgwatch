@@ -4,7 +4,7 @@ Versions are git tags (`vMAJOR.MINOR.PATCH`); `imgwatch -V` and the pane banner 
 commit, e.g. `v0.0.5 (1a2b3c4)`, or `v0.0.5+3 (abc1234)` for work three commits past a release.
 Update with `git pull` in the repo; new Claude sessions pick it up.
 
-## v0.0.13 — 2026-12-16
+## v0.0.13 — 2026-12-17
 
 - **Each item says what made it.** The PostToolUse hook now appends the producing command to the
   queue line (a Bash file carries the command itself, whitespace collapsed and capped at 160
