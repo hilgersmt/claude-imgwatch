@@ -233,6 +233,17 @@ and `exec`s `$IMGWATCH_PYTHON imgwatch.py`. The watcher loop, every `--interval`
   sizes must stop changing (max 3 s). More than `--burst` (6) stills in one batch become one
   contact sheet (3–5 columns, file names under each tile; needs Pillow, else the last 3 are
   drawn and the rest listed).
+- **Provenance**: the hook writes what produced a file as a third queue field, and it is printed
+  dimmed under that item's header (`↳ plot.py --id DEMO-42 --dark` for a Bash file, otherwise the
+  tool name). Queue lines without the field — older watchers, the poller's own finds — render
+  exactly as before. `--no-provenance` / `IMGWATCH_NO_PROVENANCE=1` turns the captions off.
+- **Status banner**: every `IMGWATCH_STATUS_EVERY` (15) s the watcher runs `--status-cmd` and shows
+  its first line in the banner, in yellow — and, when it *changes*, prints it again at the bottom
+  of the pane, where you are actually looking; a cleared status prints `✓ clear`. The contract for
+  the command is one line when something needs attention, nothing when all is well; its **exit code
+  is ignored** (`jobstat --alert` exits 1 precisely when it has something to say). A command that
+  is missing, broken, slow (> 5 s) or noisy is silently treated as "nothing to say", so a machine
+  without the tool shows no banner and loses nothing else.
 - **Owner check**: `os.kill(owner, 0)`; gone → exit. On exit (owner gone, SIGTERM from `/clear`,
   SIGHUP when the pane is closed, Ctrl-C) it also closes its browser pane (`--keep-browser`
   to leave it) and deletes the pane's state file.
@@ -340,6 +351,9 @@ OSC 8 hyperlinks, so cmd-click opens the file in its default app or the folder i
 | `-i/--interval` | 1.0 | poll seconds |
 | `-d/--depth` | 5 | scan depth |
 | `--no-poll` | off | queue only |
+| `--no-provenance` | off | don't caption items with what produced them |
+| `--status-cmd CMD` | `~/bin/jobstat --alert` | command whose one line becomes the status banner |
+| `--no-status` | off | never run the status command |
 | `-k/--keep` | 4 | items redrawn after resize |
 | `--owner PID` | | exit when PID ends |
 | `-s/--session ID` | | filter queue + poll that session's scratch dir |
@@ -372,7 +386,9 @@ it starts a throwaway watcher to prove the autostart hook's `pgrep` pattern matc
 `IMGWATCH_PYTHON`, `IMGWATCH_BROWSER_PROFILE` (default `imgbrowser`; empty = no browser lane),
 `IMGPANE_WIDTH`, optionally `IMGWATCH_MOLSTAR_VERSION`, `IMGWATCH_PYMOL`, `IMGWATCH_URLMAP`,
 `IMGWATCH_INLINE` / `IMGWATCH_INLINE_SKIP_SITES` / `IMGWATCH_INLINE_SKIP_TOOLS` (screenshots in tool
-results), `IMGWATCH_DOCS_ON_READ` (documents on Read) and `IMGWATCH_MARK_MAX_MIN` (when marks count as old). These have to live here: env vars in `~/.zshrc` do **not** reach the pane,
+results), `IMGWATCH_DOCS_ON_READ` (documents on Read), `IMGWATCH_MARK_MAX_MIN` (when marks count as old),
+`IMGWATCH_STATUS_CMD` / `IMGWATCH_STATUS_EVERY` / `IMGWATCH_NO_STATUS` (status banner) and
+`IMGWATCH_NO_PROVENANCE` (item captions). These have to live here: env vars in `~/.zshrc` do **not** reach the pane,
 which runs imgwatch without a login shell.
 
 ### Runtime state (`~/.claude/imgwatch/`)
@@ -468,6 +484,16 @@ does not change login items).
   sessions have no plan limits and the status line says so.
 - Menu-bar title style: `CLAUDE_USAGE_SWIFTBAR_TITLE` in the config, `labels` (`✻ 5h 58% · 7d 31%`,
   default), `compact` (`✻ 58·31`), `session` (`✻ 5h 58%`) or `icon` (`✻`, tinted on a warning).
+- **SESSIONS**: the 8 most recent sessions (`SESSION_ROWS`), live ones first, each with its own
+  name (the folder only when it has none), its context use and how long ago it was last heard from.
+  Clicking one goes to its window, or resumes a finished one in a new tab. A session drops out
+  after 7 days (`SESSION_TTL`), and `sessions.json` never holds more than `SESSION_MAX` (200): the
+  bound is deliberate, since `claude --resume` needs the transcript and Claude Code deletes those
+  after `cleanupPeriodDays` (30 by default), so an older row would offer a resume that cannot work.
+  The context number is dropped from rows older than `CTX_FRESH` (12 h) — it describes a
+  conversation as it was then, not now. Liveness comes from the pid and nothing else: an old
+  session is never *assumed* finished, because resuming one that is still running would put two
+  processes on the same session file.
 - `claude-usage show [--json|--html]` prints the current state. Data lives in `~/.claude/usage/`
   (`CLAUDE_USAGE_DIR`); history is kept 15 days.
 

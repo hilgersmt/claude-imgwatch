@@ -147,10 +147,26 @@ if tool != "Read" and env("IMGWATCH_INLINE", "on").lower() not in ("off", "0", "
             with open(p, "wb") as f:
                 f.write(raw)
             out.append(p)
+def provenance():
+    """One line saying what MADE this file, for the caption under it in the pane.
+
+    The hook is the only place that knows: by the time imgwatch sees a path, the command
+    is long gone. A Bash file is worth naming by its command; everything else by its tool.
+    """
+    if tool == "Bash" and isinstance(cmd, str) and cmd.strip():
+        return " ".join(cmd.split())[:160]
+    return tool or ""
+
+
 if out:
     q = os.path.join(state, "queue")
     os.makedirs(state, exist_ok=True)
+    # session<TAB>path<TAB>provenance. Readers older than v0.0.13 split on the LAST tab,
+    # so they would take the provenance for the path -- the field is appended, never
+    # inserted, and imgwatch tolerates a line with or without it.
+    why = provenance().replace("\t", " ").replace("\n", " ").strip()
+    tail = f"\t{why}" if why else ""        # nothing to say -> the old two-field line, unchanged
     with open(q, "a") as f:
-        f.write("".join(f"{sid}\t{p}\n" for p in out[:50]))
+        f.write("".join(f"{sid}\t{p}{tail}\n" for p in out[:50]))
 ' 2>/dev/null
 exit 0

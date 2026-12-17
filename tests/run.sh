@@ -202,6 +202,12 @@ check "hook: Markdown only on Write/Edit, never under ~/.claude" "[ \"\$(cut -f2
 rm -f "$q"; enq /a/x.png; enq /a/y.bcif; enq /a/z.pdf; enq /a/w.mp4; enq /a/v.HEIC; enq /a/notes.txt; enq /a/data.csv; enq /a/nb.ipynb; enq /a/aln.a3m
 check "enqueue hook: media in, text out" "[ \"\$(cut -f2 '$q' | tr '\n' ' ')\" = '/a/x.png /a/y.bcif /a/z.pdf /a/w.mp4 /a/v.HEIC /a/nb.ipynb /a/aln.a3m ' ]"
 check "enqueue hook: line format session<TAB>path" "head -1 '$q' | grep -q \$'^S\t/a/x.png\$'"
+touch "$T/fix/made.png"   # the Bash lane only queues paths that exist and are fresh
+printf '{"session_id":"S","tool_name":"Bash","tool_input":{"command":"plot.py  --id DEMO-42   --dark"},"tool_response":{"stdout":"wrote %s"}}' "$T/fix/made.png" | hook
+check "enqueue hook: a Bash file carries the command that made it" \
+      "tail -1 '$q' | grep -qF \"\$T/fix/made.png\"$'\t'\"plot.py --id DEMO-42 --dark\""
+printf '{"session_id":"S","tool_name":"Write","tool_input":{"file_path":"/a/w.png"}}' | hook
+check "enqueue hook: a non-Bash file carries its tool name" "tail -1 '$q' | grep -q \$'^S\t/a/w.png\tWrite\$'"
 rm -f "$q"
 
 # ------------------------------------------------------------------ install
@@ -274,6 +280,16 @@ PATH="$T/stub:$PATH" IMGWATCH_NO_OPEN=1 TERM_PROGRAM=iTerm.app COLUMNS=100 "$rep
 check "watcher starts with a banner" "waitfor '+ hook queue' 5"
 cp "$T/fix/single.png" "$T/watch/"
 check "PNG: header with clickable name" "waitfor '${E}]8;;file://localhost$T/watch/single.png' 8"
+mkdir -p "$T/outside"      # outside the watch root: the queue is the ONLY way these arrive,
+cp "$T/fix/single.png" "$T/outside/prov.png"   # so the poller cannot render them first
+printf 'S1\t%s\tplot.py --id DEMO-42 --dark\n' "$T/outside/prov.png" >> "$HOME/.claude/imgwatch/queue"
+check "provenance: the caption says what produced the file" \
+      "waitfor '↳ plot.py --id DEMO-42 --dark' 8"
+cp "$T/fix/single.png" "$T/outside/old.png"
+printf 'S1\t%s\n' "$T/outside/old.png" >> "$HOME/.claude/imgwatch/queue"
+check "provenance: a pre-v0.0.13 two-field queue line still renders" "waitfor 'old.png' 8"
+check "provenance: --no-provenance suppresses the caption" \
+      "IMGWATCH_NO_PROVENANCE=1 '$repo/bin/imgwatch' --help >/dev/null"
 cp "$T/fix"/burst_*.png "$T/watch/"
 if "$py" -c 'import PIL' 2>/dev/null; then
   # FSEvents occasionally delivers a burst in two groups (e.g. 6 + 2), so only require that a sheet is made
@@ -429,6 +445,51 @@ cp "$T/fix/single.png" "$T/watch3/after.png"
 check "the pane keeps showing files after a wedged converter" "waitfor 'after.png' 10"
 kill $W $OWN3 2>/dev/null; W=
 
+echo "status banner"
+# The producer is a COMMAND, not jobstat itself, so the suite stands one in: it prints whatever
+# $STATUS_FILE holds and -- like the real jobstat --alert -- exits 1 exactly when it has something
+# to say. Reading that exit code as failure would throw away the only case that matters, so these
+# tests pin the behaviour down. The default command is ~/bin/jobstat, which under the throwaway
+# HOME is this stub and nothing else.
+cat > "$HOME/bin/jobstat" <<'EOS'
+#!/bin/bash
+msg=$(cat "$STATUS_FILE" 2>/dev/null)
+[ -n "$msg" ] && { echo "$msg"; exit 1; }
+exit 0
+EOS
+chmod +x "$HOME/bin/jobstat"
+export STATUS_FILE=$T/status.txt
+slog()  { LC_ALL=C cat "$T/status.log"; }
+swait() { local i; for ((i = 0; i < ${2:-10} * 5; i++)); do slog | grep -qF -- "$1" && return 0; sleep 0.2; done; return 1; }
+printf '⚠︎ 1 failed\n' > "$STATUS_FILE"
+sleep 600 & OWN4=$!
+IMGWATCH_STATUS_EVERY=1 IMGWATCH_NO_OPEN=1 TERM_PROGRAM=iTerm.app COLUMNS=100 \
+  "$repo/bin/imgwatch" --session S4 --owner $OWN4 --no-poll > "$T/status.log" 2>&1 & W=$!
+check "status: an alert already standing is in the first banner" "swait '⚠︎ 1 failed' 8"
+printf '⚠︎ 2 failed, 1 over time\n' > "$STATUS_FILE"
+check "status: a change is announced down where the eye is" "swait '2 failed, 1 over time' 8"
+: > "$STATUS_FILE"
+check "status: clearing says so, and neither line repeats every tick" \
+      "swait '✓ clear' 8 && [ \$(slog | grep -c '1 over time') = 1 ] && [ \$(slog | grep -c 'clear') = 1 ]"
+check "status: nothing from the producer reaches the log as a traceback" "! slog | grep -q Traceback"
+kill $W $OWN4 2>/dev/null; W=
+
+printf '⚠︎ 1 failed\n' > "$STATUS_FILE"
+sleep 600 & OWN5=$!
+IMGWATCH_STATUS_EVERY=1 IMGWATCH_NO_OPEN=1 TERM_PROGRAM=iTerm.app COLUMNS=100 \
+  "$repo/bin/imgwatch" --session S5 --owner $OWN5 --no-poll --no-status > "$T/status.log" 2>&1 & W=$!
+check "status: --no-status never runs the producer" "swait '+ hook queue' 5 && sleep 2 && ! slog | grep -q failed"
+kill $W $OWN5 2>/dev/null; W=
+
+rm -f "$HOME/bin/jobstat"       # the boxy case: no such tool, and the pane must not care
+sleep 600 & OWN6=$!
+IMGWATCH_STATUS_EVERY=1 IMGWATCH_NO_OPEN=1 TERM_PROGRAM=iTerm.app COLUMNS=100 \
+  "$repo/bin/imgwatch" --session S6 --owner $OWN6 --no-poll > "$T/status.log" 2>&1 & W=$!
+check "status: a machine without the producer is silent, not broken" \
+      "swait '+ hook queue' 5 && sleep 2 && ! slog | grep -qE 'failed|Traceback|No such file'"
+kill $W $OWN6 2>/dev/null; W=
+unset STATUS_FILE
+
 echo "claude-usage"
 export CLAUDE_USAGE_DIR=$T/usage; now=$(date +%s); cu=$repo/bin/claude-usage
 pl() {  # pl <5h pct> <5h reset in s> <7d pct> <7d reset in s> [session]
@@ -503,6 +564,39 @@ c.owner = lambda start=None: (12345, "/dev/ttysCCC")            # alive -> must 
 c.record(pay(), now + 2)
 print(refreshed, c._read(c.SESSIONS, {})["s1"]["tty"] == "/dev/ttysBBB")
 PY
+"$py" - "$repo/bin" > "$T/sesscap.txt" <<'PY'
+import os, sys, time
+sys.path.insert(0, sys.argv[1]); import claude_usage as c
+now = time.time()
+ss = {f"n{i}": {"id": f"n{i}", "cwd": f"/w/p{i}", "name": f"sess-{i}", "ctx": 10 + i,
+                "ts": now - i * 60, "pid": 2 ** 30} for i in range(12)}
+ss["n0"]["pid"] = os.getpid()                              # one live, recent session
+ss["old"]   = {"id": "old", "cwd": "/w/x", "name": "ancient", "ctx": 42,
+               "ts": now - 8 * 86400, "pid": 2 ** 30}     # past SESSION_TTL
+ss["stale"] = {"id": "stale", "cwd": "/w/y", "name": "yesterday", "ctx": 55,
+               "ts": now - 20 * 3600}                     # no pid: liveness unknown, sorts first
+c._write(c.SESSIONS, ss)
+rows = [l.split(" | ")[0] for l in c.swiftbar_text(c.snapshot(now)).split("\n")]
+sess = [r for r in rows if " ago" in r and not r.startswith("CLAUDE USAGE")]
+yest = next((r for r in sess if r.startswith("yesterday")), "")
+print(len(sess) == c.SESSION_ROWS,                           # capped by count
+      not any("ancient" in r for r in sess),                 # older than the TTL: gone
+      bool(yest) and "ctx" not in yest and "20h00 ago" in yest,   # stale ctx dropped, age kept
+      any(r.startswith("sess-0 \u00b7 ctx 10% \u00b7") for r in sess))   # a fresh one still has it
+# the file itself is bounded too, by age AND by count
+bulk = {f"m{i}": {"id": f"m{i}", "cwd": "/w", "name": f"m{i}", "ctx": 1,
+                  "ts": now - i, "pid": 2 ** 30} for i in range(c.SESSION_MAX + 40)}
+bulk["old"] = {"id": "old", "cwd": "/w", "name": "ancient", "ts": now - 8 * 86400, "pid": 2 ** 30}
+c._write(c.SESSIONS, bulk)
+c.owner = lambda start=None: (2 ** 30, "/dev/ttysZ")
+c.record({"session_id": "fresh", "cwd": "/w", "rate_limits": {}}, now)
+kept = c._read(c.SESSIONS, {})
+print(len(kept) == c.SESSION_MAX, "fresh" in kept, "old" not in kept)
+PY
+check "sessions: 8 rows, nothing past the 7-day bound, a context number too old to trust is dropped" \
+      "grep -qx 'True True True True' '$T/sesscap.txt'"
+check "sessions: the stored file is bounded by age and by count, newest kept" \
+      "sed -n 2p '$T/sesscap.txt' | grep -qx 'True True True'"
 check "sessions: a dead cached pid is re-resolved, a live one is left alone" "grep -qx 'True True' '$T/repid.txt'"
 "$py" - "$repo/bin" > "$T/open.txt" <<'PY'
 import os, sys, time

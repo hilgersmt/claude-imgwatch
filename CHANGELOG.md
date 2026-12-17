@@ -4,6 +4,30 @@ Versions are git tags (`vMAJOR.MINOR.PATCH`); `imgwatch -V` and the pane banner 
 commit, e.g. `v0.0.5 (1a2b3c4)`, or `v0.0.5+3 (abc1234)` for work three commits past a release.
 Update with `git pull` in the repo; new Claude sessions pick it up.
 
+## v0.0.13 — 2026-12-16
+
+- **Each item says what made it.** The PostToolUse hook now appends the producing command to the
+  queue line (a Bash file carries the command itself, whitespace collapsed and capped at 160
+  characters; anything else carries the tool name), and the watcher prints it dimmed under the
+  item's header. The field is **appended and omitted when empty**, so a line an older watcher reads
+  is byte-identical to a v0.0.12 one unless there is provenance to carry. Off with
+  `--no-provenance` / `IMGWATCH_NO_PROVENANCE=1`.
+- **A status banner in the pane.** `--status-cmd` (default `~/bin/jobstat --alert`) is run every 15
+  s; its one line of output sits in the banner and is reprinted at the bottom of the pane whenever
+  it changes, so a job that dies at 3 a.m. is visible without looking at the menu bar. The exit
+  code is ignored on purpose, and any failure — no such command, a hang, a traceback — counts as
+  "nothing to say", so a machine without the tool simply never shows the line. Off with
+  `--no-status` / `IMGWATCH_NO_STATUS=1`.
+- **The session list reaches back a week instead of 6 hours.** Sessions used to be forgotten after
+  6 h, so a morning's work vanished from the menu by lunchtime. The list now holds the 8 newest
+  (live first) and keeps a session for 7 days, with `sessions.json` capped at 200 entries. Rows
+  older than 12 h drop their context percentage, which describes a conversation as it was then and
+  is misleading later. Liveness is still decided by the pid alone — an old session is never assumed
+  to have finished, since resuming a live one would put two processes on one session file — and the
+  7-day bound exists because `claude --resume` needs a transcript, which Claude Code deletes after
+  `cleanupPeriodDays` (30 by default).
+- Tests: 121 checks (up from 108).
+
 ## v0.0.12 — 2026-12-16
 
 - **The 5-hour row no longer disappears.** Some status-line payloads report only the 7-day window

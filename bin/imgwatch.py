@@ -16,7 +16,7 @@ prompt), b before/after, c copy, o open, r redraw, ? help. Restarts itself when 
 
 Run it in a split pane; `imgpane` opens the split for you.  `imgwatch --doctor` checks the setup.
 """
-import argparse, base64, hashlib, html, json, os, re, secrets, select, shutil, signal, subprocess, sys
+import argparse, base64, hashlib, html, json, os, re, secrets, select, shlex, shutil, signal, subprocess, sys
 import threading, time, urllib.parse, urllib.request
 from collections import deque
 from datetime import datetime
@@ -82,6 +82,16 @@ ap.add_argument("-w", "--width", default="100%", help="image width, e.g. 100%%, 
 ap.add_argument("-i", "--interval", type=float, default=1.0, help="loop interval in s (default 1)")
 ap.add_argument("-d", "--depth", type=int, default=5, help="max dir depth to watch (default 5)")
 ap.add_argument("--no-poll", action="store_true", help="only show files from the hook queue")
+ap.add_argument("--no-provenance", action="store_true",
+                default=os.environ.get("IMGWATCH_NO_PROVENANCE") == "1",
+                help="do not caption each image with the command that produced it")
+ap.add_argument("--status-cmd", metavar="CMD",
+                default=os.environ.get("IMGWATCH_STATUS_CMD", "~/bin/jobstat --alert"),
+                help="command whose one-line output is shown as a status banner; silent when "
+                     "it prints nothing or is not installed (default: jobstat --alert)")
+ap.add_argument("--no-status", action="store_true",
+                default=os.environ.get("IMGWATCH_NO_STATUS") == "1",
+                help="never run the status command")
 ap.add_argument("--poll", action="store_true", help="poll dirs even if watchdog (FSEvents) is installed")
 ap.add_argument("-k", "--keep", type=int, default=4, help="items to redraw after a pane resize (default 4)")
 ap.add_argument("--owner", type=int, help="exit when this process (the Claude CLI) ends")
@@ -1843,10 +1853,40 @@ def show(paths):
             render(it, ts)
 
 
+PROVENANCE = {}          # path -> the command or tool that produced it
+PROVENANCE_MAX = 400     # a long session should not grow this without bound
+
+
+def remember_provenance(path, why):
+    PROVENANCE[os.path.abspath(path)] = why
+    if len(PROVENANCE) > PROVENANCE_MAX:
+        for k in list(PROVENANCE)[:len(PROVENANCE) - PROVENANCE_MAX]:
+            PROVENANCE.pop(k, None)
+
+
+def provenance_line(p):
+    """The dim caption under an image: what produced it.
+
+    Worth having because a pane you have scrolled back through is otherwise a wall of
+    pictures with no story, and because a stale file is invisible until you see that the
+    command next to it is not the one you just ran.
+    """
+    if a.no_provenance:
+        return
+    why = PROVENANCE.get(os.path.abspath(p))
+    if not why:
+        return
+    width = max(40, shutil.get_terminal_size((100, 24)).columns - 6)
+    if len(why) > width:
+        why = why[:width - 1] + "…"
+    print(f"\033[2m   ↳ {why}\033[0m", flush=True)
+
+
 def header(p, ts, label=None, mark=""):
     d = os.path.dirname(os.path.abspath(p))
     name = link(file_url(p), label or os.path.basename(p))
     print(f"\n\033[1;36m── {mark}{name}\033[0;2m  {ts}  {link(file_url(d), d)}\033[0m", flush=True)
+    provenance_line(p)
 
 
 def render(item, ts, load=True, head=True, mark=""):
@@ -1969,12 +2009,85 @@ def show_grid(p, item=None):
 
 KEYS = False  # single-key commands typed into the pane (set up in main when stdin is our tty)
 
+# ---------------------------------------------------------------- status banner
+# A long compute dying is the one thing worth interrupting the pictures for, and a marker in
+# the menu bar only helps while you are looking up there -- the pane is where you already are.
+# The producer is a COMMAND, not jobstat specifically, so this stays useful on a machine that
+# has never heard of jobstat. Its contract is the small one: print a line when something needs
+# attention, print nothing when all is well.
+STATUS_EVERY = float(os.environ.get("IMGWATCH_STATUS_EVERY", "15"))
+status_text, status_at = "", 0.0
+
+
+def status_argv():
+    """The status producer as argv, or None when there is nothing runnable to run."""
+    if a.no_status or not (a.status_cmd or "").strip():
+        return None
+    try:
+        argv = shlex.split(a.status_cmd)
+    except ValueError:        # unbalanced quotes: a broken setting must not stop the watcher
+        return None
+    if not argv:
+        return None
+    argv[0] = os.path.expanduser(argv[0])
+    runnable = os.access(argv[0], os.X_OK) if os.sep in argv[0] else shutil.which(argv[0])
+    return argv if runnable else None
+
+
+def status_poll(force=False):
+    """Refresh the status text, at most every STATUS_EVERY seconds. True when it changed.
+
+    The exit status is deliberately ignored: jobstat --alert exits 1 exactly when it has
+    something to say, so reading rc as failure would throw away the only case that matters.
+    Everything else (no such tool, a hang, a traceback) reads as "nothing to say": an optional
+    side tool must never be able to break the pane.
+    """
+    global status_text, status_at
+    argv = status_argv()
+    now = time.time()
+    if not argv:
+        status_text = ""
+        return False
+    if not force and now - status_at < STATUS_EVERY:
+        return False
+    status_at = now
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=5)
+        new = next((ln.strip() for ln in r.stdout.splitlines() if ln.strip()), "")
+    except Exception:
+        new = ""
+    if new == status_text:
+        return False
+    status_text = new
+    return True
+
+
+def status_line():
+    """The banner row -- nothing at all when there is nothing to say."""
+    if not status_text:
+        return
+    width = max(40, shutil.get_terminal_size((100, 24)).columns - 4)
+    txt = status_text if len(status_text) <= width else status_text[:width - 1] + "\u2026"
+    print(f"\033[1;33m  {txt}\033[0m", flush=True)
+
+
+def status_change():
+    """Print the status only when it CHANGES, down where the eye already is: the banner at the
+    top of the pane scrolled away hours before the 3 a.m. job died."""
+    if not status_poll():
+        return
+    if status_text:
+        status_line()
+    else:
+        print("\033[2m  \u2713 clear\033[0m", flush=True)
+
 
 def banner():
     watch = "FSEvents" if fsw else "polling"
     print(f"\033[1mimgwatch\033[0m {version()}  {watch}: {polling}  + hook queue   (Ctrl-C to stop)", flush=True)
     if KEYS:
         print("\033[2m  keys: ←/→ browse · p pin · a mark up · b before/after · c copy · o open · r redraw · ? help\033[0m", flush=True)
+    status_line()
 
 
 def open_tool_page(url):
@@ -2739,6 +2852,7 @@ signal.signal(signal.SIGWINCH, on_winch)
 signal.signal(signal.SIGTERM, on_term)
 signal.signal(signal.SIGHUP, on_term)
 polling = "(off)" if a.no_poll else ", ".join(map(str, dirs)) + (f" + scratch of session {a.session[:8]}" if a.session and not a.dirs else "")
+status_poll(force=True)   # the first banner should already carry a standing alert
 if restore_after_reload():
     redraw()
     print(f"\033[2m  ↻ reloaded: now {version()}\033[0m", flush=True)
@@ -2755,9 +2869,14 @@ try:
             with open(QUEUE) as f:
                 f.seek(qpos); lines = f.read().splitlines(); qpos = f.tell()
             for line in filter(None, map(str.strip, lines)):
-                sid, _, path = line.rpartition("\t")  # "session_id<TAB>path" (or bare path)
+                # "session<TAB>path<TAB>what made it"; the last field was added in v0.0.13
+                # and older queue lines (or a bare path) still parse.
+                f3 = line.split("\t", 2)
+                sid, path, why = (f3 + ["", ""])[:3] if len(f3) > 1 else ("", f3[0], "")
                 if a.session and sid and sid != a.session:
                     continue
+                if why:
+                    remember_provenance(path, why)
                 new.append(path)  # explicit Read/Write: always show, even if seen before
         if not a.no_poll:
             roots = session_dirs()
@@ -2785,6 +2904,7 @@ try:
             read_control()
         if not batch and not new:
             maybe_reload()
+            status_change()
         if a.owner:
             try:
                 os.kill(a.owner, 0)

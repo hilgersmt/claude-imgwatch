@@ -19,7 +19,18 @@ LATEST, SESSIONS, HISTORY, RAW = (os.path.join(DIR, f) for f in
 WINDOWS = {"five_hour": 5 * 3600, "seven_day": 7 * 86400}
 LABEL = {"five_hour": "5h", "seven_day": "7d"}
 STALE_S = 15 * 60          # data older than this is shown as stale
-SESSION_TTL = 6 * 3600     # sessions not heard from for this long drop out of the popover
+# How far back the session list reaches, and how much of a row you can believe.
+# 6 h used to be the whole window, so this morning's sessions vanished by lunchtime. The bound is
+# now 7 days -- NOT unbounded: `claude --resume` needs the transcript, and Claude Code deletes
+# those after `cleanupPeriodDays` (30 by default), so an older row would offer a resume that
+# cannot work. The list is capped by COUNT as well, because on a busy day 8 rows is already only
+# today. Note what is deliberately NOT here: an age rule that calls an old session "ended".
+# Liveness comes from the pid and nothing else -- judging a live-but-quiet session dead is the one
+# mistake that opens `claude --resume` beside a session that is still running.
+SESSION_TTL = 7 * 86400    # sessions not heard from for this long drop out of sessions.json
+SESSION_MAX = 200          # ... and the file never holds more than this, newest kept
+SESSION_ROWS = 8           # rows drawn in the menu and the popover
+CTX_FRESH = 12 * 3600      # past this the stored context % is archaeology: show the age alone
 HISTORY_DAYS = 15
 
 
@@ -132,7 +143,9 @@ def record(payload, now=None):
             else:
                 sess["pid"], sess["tty"] = owner()
             ss[sess["id"]] = sess
-            _write(SESSIONS, {k: v for k, v in ss.items() if now - v.get("ts", 0) < SESSION_TTL})
+            fresh = [(k, v) for k, v in ss.items() if now - v.get("ts", 0) < SESSION_TTL]
+            fresh.sort(key=lambda kv: -kv[1].get("ts", 0))
+            _write(SESSIONS, dict(fresh[:SESSION_MAX]))
         _prune_history(now)
     return limits, sess
 
@@ -458,7 +471,7 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:1px 0}td+td{
 def popover_height(snap):
     """Pixel height that fits popover_html(snap) without a scrollbar."""
     return (60 + 72 * len(snap["windows"]) + (80 if any(v for _, v in per_day(now=snap["now"])) else 0)
-            + (34 + 17 * min(6, len(snap["sessions"])) if snap["sessions"] else 0))
+            + (34 + 17 * min(SESSION_ROWS, len(snap["sessions"])) if snap["sessions"] else 0))
 
 
 def popover_html(snap):
@@ -494,11 +507,12 @@ def popover_html(snap):
                    + "</div><div class='days'>" + "".join(f"<span>{d.strftime('%a')}</span>" for d, _ in days)
                    + "</div></div>")
     if snap["sessions"]:
-        out.append("<div class='row'><h4>Sessions (last 6 h)<span>context</span></h4><table>")
-        for s in snap["sessions"][:6]:
+        out.append("<div class='row'><h4>Sessions<span>context</span></h4><table>")
+        for s in snap["sessions"][:SESSION_ROWS]:
             where = session_label(s)
             ctx = ("ended" if s.get("live") is False else
-                   f"{s['ctx']:.0f}%" if s.get("ctx") is not None else "—")
+                   f"{s['ctx']:.0f}%" if s.get("ctx") is not None
+                   and snap["now"] - s["ts"] <= CTX_FRESH else "—")
             out.append(f"<tr><td>{e(where)} <span style='color:#9aa0aa'>· {dur(snap['now'] - s['ts'])} ago</span></td><td>{ctx}</td></tr>")
         out.append("</table></div>")
     age = f"updated {dur(snap['age'])} ago" if snap["age"] is not None else "no data yet"
@@ -621,10 +635,10 @@ def swiftbar_text(snap, style=None):
         out.append(_sb(axis, font="Menlo", size=SZ_BODY, color=SB_SUB))
     if snap["sessions"]:
         out.append("---")
-        out.append(_sb("SESSIONS (last 6 h) · context", size=SZ_CAP, color=SB_GREY))
-        for s in snap["sessions"][:6]:
+        out.append(_sb("SESSIONS · context", size=SZ_CAP, color=SB_GREY))
+        for s in snap["sessions"][:SESSION_ROWS]:
             ended = s.get("live") is False
-            ctx = f"{s['ctx']:.0f}%" if s.get("ctx") is not None else "–"
+            age = snap["now"] - s["ts"]
             # Clickable only when there is something safe to do: a terminal to go back to, or a
             # session known to have finished. Unknown liveness with no tty gets a plain row.
             click = bool(ITERM) and bool(s.get("tty") or ended)
@@ -636,8 +650,13 @@ def swiftbar_text(snap, style=None):
                 par["color"] = SB_SUB
             if click:
                 par.update(shell=SELF, param1="open", param2=s["id"], terminal="false")
-            out.append(_sb(f"{session_label(s)} · {'ended' if ended else 'ctx ' + ctx}"
-                           f" · {dur(snap['now'] - s['ts'])} ago", **par))
+            bits = [session_label(s)]
+            if ended:
+                bits.append("ended")
+            elif s.get("ctx") is not None and age <= CTX_FRESH:
+                bits.append(f"ctx {s['ctx']:.0f}%")
+            bits.append(f"{dur(age)} ago")
+            out.append(_sb(" · ".join(bits), **par))
     out.append("---")
     page = os.path.join(DIR, "usage.html")
     try:
