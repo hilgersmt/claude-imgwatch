@@ -11,7 +11,7 @@ status-bar component (`claude-usage iterm`) shows them in every tab, with a popo
   claude-usage swiftbar      SwiftBar/xbar plugin output (menu bar title + dropdown)
   claude-usage show [--json] print what is known now
 """
-import argparse, datetime as dt, fcntl, html, json, os, sys, time
+import argparse, datetime as dt, fcntl, html, json, os, subprocess, sys, time
 
 DIR = os.path.expanduser(os.environ.get("CLAUDE_USAGE_DIR", "~/.claude/usage"))
 LATEST, SESSIONS, HISTORY, RAW = (os.path.join(DIR, f) for f in
@@ -546,6 +546,31 @@ def _sb(text, **params):
             + (" | " + " ".join(f"{k}={val(v)}" for k, v in params.items()) if params else ""))
 
 
+def _title_suffix():
+    """Optional user marker appended to the menu-bar title, after the usage numbers.
+
+    Set CLAUDE_USAGE_TITLE_SUFFIX_CMD in ~/.config/imgwatch/config to any shell command;
+    the first line of its stdout is appended to the title. Intended for a one-glyph status
+    dot from some other tool -- a build, a queue, a long-running job -- so its state is
+    readable WITHOUT opening the menu, which is the point of a menu-bar item.
+
+    The title line carries ansi=true, so the command may emit 256-colour ANSI escapes
+    (SwiftBar ignores 24-bit ones, and color= would repaint the whole line).
+    Keep it fast: it runs inline on every refresh. Anything that fails, times out or
+    prints nothing leaves the title exactly as it was.
+    """
+    cmd = os.environ.get("CLAUDE_USAGE_TITLE_SUFFIX_CMD", "").strip()
+    if not cmd:
+        return ""
+    try:
+        r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=2)
+    except Exception:
+        return ""                       # a broken hook must never break the menu
+    first = (r.stdout or "").splitlines()
+    # A bare "|" would start SwiftBar's parameter list and swallow the rest of the title.
+    return first[0].strip().replace("|", "\u00a6") if first else ""
+
+
 def swiftbar_text(snap, style=None):
     """SwiftBar/xbar plugin output: header (menu-bar title), ---, dropdown lines."""
     style = style or os.environ.get("CLAUDE_USAGE_SWIFTBAR_TITLE", "labels")
@@ -553,8 +578,10 @@ def swiftbar_text(snap, style=None):
     wins = {w["name"]: w for w in snap["windows"]}
     out = []
     star = _ansi("✻", CLAUDE_ORANGE)
+    sfx = _title_suffix()
+    sfx = f" {sfx}" if sfx else ""
     if not wins:
-        out.append(_sb(f"{star} –", ansi="true", tooltip="Claude usage: no data yet"))
+        out.append(_sb(f"{star} –{sfx}", ansi="true", tooltip="Claude usage: no data yet"))
     else:
         worst = max((w["state"] for w in wins.values()), key=["ok", "warn", "bad"].index)
         def num(w, pct=""):   # each number in its own window's colour: amber ahead of pace / ≥75 %, red ≥90 %
@@ -583,7 +610,8 @@ def swiftbar_text(snap, style=None):
             star = _ansi("✻", SB_ANSI["stale" if stale else worst])   # icon only: the mark carries it
         elif stale:
             t = _ansi(t, SB_ANSI["stale"])
-        out.append(_sb(f"{star} {t}".rstrip(), ansi="true", tooltip="Claude usage: " + "; ".join(tips)))
+        out.append(_sb(f"{star} {t}".rstrip() + sfx, ansi="true",
+                       tooltip="Claude usage: " + "; ".join(tips)))
     out.append("---")
     age = f"updated {dur(snap['age'])} ago" if snap["age"] is not None else "no data yet"
     out.append(_sb(f"CLAUDE USAGE · {age}" + (" (stale)" if stale else ""), size=SZ_CAP, color=SB_WHITE))
